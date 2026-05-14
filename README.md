@@ -31,7 +31,7 @@ $ lc "Extract audio from all video files, transcribe them, find the ones about P
 
 Then you watch as the machine does the work. It plans. It executes. It reports. You drink coffee and scratch your bum.
 
-If you want a bit more context, read [The Guide](./GUIDE.md), [The Chronicles](./CHRONICLES.md) or [Chrome Horizons](./Chrome_Horizons.md).
+If you want a bit more context, read [The Guide](GUIDE.md), [The Chronicles](CHRONICLES.md) or [Chrome Horizons](Chrome_Horizons.md).
 
 ## What Is This?
 
@@ -350,7 +350,7 @@ class MyTools(Toolkit):
 
 Then drop your toolkits into `~/.lc/tools`. That's it. No YAML schemas. No protobuf definitions. Just code.
 
-See [examples](./docs/examples/tools) to get started.
+See [examples](docs/examples/tools) to get started.
 
 ## Writing Resolvers
 
@@ -380,7 +380,7 @@ skills/
 
 Skills load on demand (or pin them to load immediately). The agent can request skills it needs.
 
-See [examples](./docs/examples/skills) to get started.
+See [examples](docs/examples/skills) to get started.
 
 ## Writing Quirks
 
@@ -436,9 +436,9 @@ Found a bug? Have an improvement? Send me a patch over LXMF. No, I don't use Git
 
 ## Acknowledgments
 
-- [ConfigObj](https://github.com/DiffSK/configobj) ([BSD 3 Clause License](./lc/CONFIGOBJ_LICENSE.txt))
-- [Jinja2](https://github.com/pallets/jinja) ([BSD 3 Clause License](./lc/vendor/jinja2/LICENSE.txt))
-- [wcwidth](https://github.com/jquast/wcwidth) ([MIT License](./lc/vendor/wcwidth/LICENSE.txt))
+- [ConfigObj](https://github.com/DiffSK/configobj) ([BSD 3 Clause License](lc/CONFIGOBJ_LICENSE.txt))
+- [Jinja2](https://github.com/pallets/jinja) ([BSD 3 Clause License](lc/vendor/jinja2/LICENSE.txt))
+- [wcwidth](https://github.com/jquast/wcwidth) ([MIT License](lc/vendor/wcwidth/LICENSE.txt))
 - The open-source LLM community, for making local inference viable
 - The reader, for getting this far without rolling their eyes too hard
 
