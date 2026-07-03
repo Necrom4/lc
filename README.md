@@ -436,7 +436,7 @@ Found a bug? Have an improvement? Send me a patch over LXMF. No, I don't use Git
 
 ## Acknowledgments
 
-- [ConfigObj](https://github.com/DiffSK/configobj) ([BSD 3 Clause License](lc/CONFIGOBJ_LICENSE.txt))
+- [ConfigObj](https://github.com/DiffSK/configobj) ([BSD 3 Clause License](lc/vendor/CONFIGOBJ_LICENSE.txt))
 - [Jinja2](https://github.com/pallets/jinja) ([BSD 3 Clause License](lc/vendor/jinja2/LICENSE.txt))
 - [wcwidth](https://github.com/jquast/wcwidth) ([MIT License](lc/vendor/wcwidth/LICENSE.txt))
 - The open-source LLM community, for making local inference viable
