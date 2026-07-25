@@ -88,7 +88,6 @@ def list_sessions(config: Config) -> int:
 
     return 0
 
-
 def _resolve_session_file(config: Config, session_ref: str) -> Optional[Path]:
     """Resolve session reference to file path."""
     from lc.session import SessionManager
@@ -109,7 +108,6 @@ def _resolve_session_file(config: Config, session_ref: str) -> Optional[Path]:
         return named_file
     
     return None
-
 
 def follow_session(config: Config, session_ref: str, verbose: bool = True) -> int:
     """Stream session updates as they occur."""
@@ -335,7 +333,6 @@ def follow_session(config: Config, session_ref: str, verbose: bool = True) -> in
         signal.signal(signal.SIGINT, old_handler)
     
     return 0
-
 
 def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", verbose: bool = True) -> int:
     from lc.session import SessionManager
@@ -618,7 +615,6 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
     print(output)
     
     return 0
-
 
 def read_stdin(config: Config) -> Optional[tuple[str, bool]]:
     """

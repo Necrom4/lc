@@ -274,7 +274,7 @@ class Session:
                 if result: resolved_context.update(result)
             
             except Exception as e:
-                print(f"An error occurred while resolving variables from {resolver_class}. This resolver was skipped.")
+                RNS.log(f"An error occurred while resolving variables from {resolver_class}. This resolver was skipped.", RNS.LOG_ERROR)
                 RNS.trace_exception(e)
 
         sysprompt_key = self.config.model["sysprompt"].replace(".jinja", "")
@@ -395,62 +395,6 @@ class Session:
         session._rebuild_for_resume(rebuild_system_prompt=rebuild_system_prompt)
 
         return session
-    
-    def _display_resume_context(self) -> None:
-        import shutil
-        
-        # Header
-        print(f"\n{'─' * 60}")
-        print(f"  Resuming Session: {self.session_name or self.session_id[:8]}...")
-        print(f"{'─' * 60}")
-        
-        # Metadata
-        msg_count = len([m for m in self.conversation if m.get("role") in ("user", "assistant")])
-        tool_count = self.tool_call_count
-
-        token_info = f"Tokens: {self.total_tokens:,}" if self.total_tokens else "Tokens: -"
-        print(f"  Messages: {msg_count} | {token_info} | Tools: {tool_count} | Turns: {self.turn_count}")
-        
-        # Working directory warning
-        current_dir = Path.cwd()
-        if current_dir != self.working_dir:
-            print(f"\n  ⚠ Working directory differs!")
-            print(f"    Session: {self.working_dir}")
-            print(f"    Current: {current_dir}")
-        
-        # Recent context
-        non_system_msgs = [m for m in self.conversation if m.get("role") != "system"]
-        
-        if len(non_system_msgs) > self.CONTEXT_PREVIEW_MESSAGES:
-            skipped = len(non_system_msgs) - self.CONTEXT_PREVIEW_MESSAGES
-            print(f"\n  (... {skipped} previous messages)")
-        
-        # Show recent messages
-        recent = non_system_msgs[-self.CONTEXT_PREVIEW_MESSAGES:]
-        for msg in recent:
-            role = msg.get("role", "unknown")
-            content = str(msg.get("content", ""))
-            tool_calls = msg.get("tool_calls", [])
-            
-            if role == "user":
-                preview = content[:100] + "..." if len(content) > 100 else content
-                print(f"\n  [You]: {preview}")
-            
-            elif role == "assistant":
-                if tool_calls:
-                    for tc in tool_calls:
-                        fn = tc.get("function", {})
-                        name = fn.get("name", "unknown")
-                        print(f"\n  [Tool]: {name}")
-                elif content:
-                    preview = content[:100].replace('\n', ' ') + "..." if len(content) > 100 else content
-                    print(f"\n  [lc]: {preview}")
-            
-            elif role == "tool":
-                result_preview = content[:80].replace('\n', ' ') + "..." if len(content) > 80 else content
-                print(f"  → {result_preview}")
-        
-        print(f"\n{'─' * 60}\n")
     
     def _load_toolkits(self) -> Dict[str, Any]:
         from lc.tools import Filesystem, Shell, Cryptography
@@ -588,6 +532,66 @@ class Session:
             except Exception as e: return ExecutionResult(success=False, error=str(e))
             finally: self._unlock()
     
+    ###################################
+    # Direct command-line interaction #
+    ###################################
+
+    def _display_resume_context(self) -> None:
+        import shutil
+        
+        # Header
+        print(f"\n{'─' * 60}")
+        print(f"  Resuming Session: {self.session_name or self.session_id[:8]}...")
+        print(f"{'─' * 60}")
+        
+        # Metadata
+        msg_count = len([m for m in self.conversation if m.get("role") in ("user", "assistant")])
+        tool_count = self.tool_call_count
+
+        token_info = f"Tokens: {self.total_tokens:,}" if self.total_tokens else "Tokens: -"
+        print(f"  Messages: {msg_count} | {token_info} | Tools: {tool_count} | Turns: {self.turn_count}")
+        
+        # Working directory warning
+        current_dir = Path.cwd()
+        if current_dir != self.working_dir:
+            print(f"\n  ⚠ Working directory differs!")
+            print(f"    Session: {self.working_dir}")
+            print(f"    Current: {current_dir}")
+        
+        # Recent context
+        non_system_msgs = [m for m in self.conversation if m.get("role") != "system"]
+        
+        if len(non_system_msgs) > self.CONTEXT_PREVIEW_MESSAGES:
+            skipped = len(non_system_msgs) - self.CONTEXT_PREVIEW_MESSAGES
+            print(f"\n  (... {skipped} previous messages)")
+        
+        # Show recent messages
+        recent = non_system_msgs[-self.CONTEXT_PREVIEW_MESSAGES:]
+        for msg in recent:
+            role = msg.get("role", "unknown")
+            content = str(msg.get("content", ""))
+            tool_calls = msg.get("tool_calls", [])
+            
+            if role == "user":
+                preview = content[:100] + "..." if len(content) > 100 else content
+                print(f"\n  [You]: {preview}")
+            
+            elif role == "assistant":
+                if tool_calls:
+                    for tc in tool_calls:
+                        fn = tc.get("function", {})
+                        name = fn.get("name", "unknown")
+                        print(f"\n  [Tool]: {name}")
+                elif content:
+                    preview = content[:100].replace('\n', ' ') + "..." if len(content) > 100 else content
+                    print(f"\n  [lc]: {preview}")
+            
+            elif role == "tool":
+                result_preview = content[:80].replace('\n', ' ') + "..." if len(content) > 80 else content
+                print(f"  → {result_preview}")
+        
+        print(f"\n{'─' * 60}\n")
+
     def run_interactive(self, gate_level: Optional[int] = None, can_prompt: bool = True, output_mode: str = "tty") -> int:
         if self._is_resumed: self._display_resume_context()
         self._is_interactive = True
