@@ -5,7 +5,7 @@
 import json
 from typing import List, Dict, Any, Optional
 
-from lc.agent import ModelBackend
+from lc.models import ModelBackend
 
 
 class MockBackend(ModelBackend):

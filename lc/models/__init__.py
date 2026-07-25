@@ -2,7 +2,8 @@
 
 """Model backend implementations for lc."""
 
-from lc.agent import ModelBackend
+from lc.models.base import ModelBackend
 from lc.models.mock import MockBackend
+from lc.models.openai import OpenAIBackend
 
-__all__ = ["ModelBackend", "MockBackend"]
+__all__ = ["ModelBackend", "MockBackend", "OpenAIBackend"]

@@ -8,7 +8,7 @@ import urllib.request
 import urllib.error
 from typing import List, Dict, Any, Optional, Callable
 
-from lc.agent import ModelBackend
+from lc.models import ModelBackend
 
 
 class OpenAIBackend(ModelBackend):

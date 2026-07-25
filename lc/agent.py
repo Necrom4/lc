@@ -354,24 +354,3 @@ class Agent:
         full_skill += f"\n\n---\n\nIf the skill documentation references additional documentation or resources, you can find them in `{skill.path}`, and you may read them now if required."
 
         return full_skill
-
-
-class ModelBackend:
-    """Abstract base for model backends."""
-    
-    def complete(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-        """
-        Send completion request to model.
-        
-        Args:
-            messages: Conversation history
-            tools: Available tools (if any)
-        
-        Returns:
-            Response dict with 'message' key
-        """
-        raise NotImplementedError
-    
-    def complete_stream(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None) -> Iterator[str]:
-        """Stream completion tokens (future implementation)."""
-        raise NotImplementedError
