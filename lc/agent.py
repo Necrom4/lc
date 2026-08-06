@@ -79,14 +79,14 @@ class Agent:
         return tools
     
     def _got_chunk(self, type, delta):
-        if   type == "reasoning": self.renderer.display_thinking(delta)
+        if   type == "reasoning": self.renderer.event_thinking(delta)
         elif type == "content"  : self.renderer.stream_chunk(delta)
-        elif type == "tool_call": self.renderer.display_prepare_tool()
+        elif type == "tool_call": self.renderer.event_prepare_tool()
         elif type == "status":
-            if delta == "request_sent": self.renderer.display_connected()
+            if delta == "request_sent": self.renderer.event_connected()
 
     def _call_model(self, tools: List[Dict[str, Any]]) -> Dict[str, Any]:
-        self.renderer.display_connecting()
+        self.renderer.event_connecting()
         
         try:
             if self.stream_response:
@@ -121,7 +121,7 @@ class Agent:
             assistant_msg = { "role": "assistant", "content": content, "tool_calls": tool_calls }
             if reasoning_content: assistant_msg["reasoning_content"] = reasoning_content
             self.session.conversation.append(assistant_msg)
-            self.renderer.display_response(content, reasoning_content)
+            self.renderer.event_response(content, reasoning_content)
 
             for tool_call in tool_calls:
                 if checkpoint_callback: checkpoint_callback()
@@ -145,7 +145,7 @@ class Agent:
         # No tool calls - just content response
         content = message.get("content", "")
         reasoning_content = message.get("reasoning_content")
-        self.renderer.display_response(content, reasoning_content)
+        self.renderer.event_response(content, reasoning_content)
         
         assistant_msg = { "role": "assistant", "content": content }
         if reasoning_content: assistant_msg["reasoning_content"] = reasoning_content
@@ -160,28 +160,28 @@ class Agent:
         function = tool_call.get("function", {})
         tool_name = function.get("name", "")
         arguments_raw = function.get("arguments", "{}")
-        
+
         # Handle both string and dict arguments (APIs vary)
         if isinstance(arguments_raw, dict): arguments = arguments_raw
         elif isinstance(arguments_raw, str):
             try: arguments = json.loads(arguments_raw)
             except json.JSONDecodeError: arguments = {}
         else: arguments = {}
-        
-        self.renderer.display_tool_call(tool_name, arguments)
+
+        self.renderer.event_tool_call(tool_name, arguments)
 
         if tool_name == "skills.load_skill": 
             result = self._load_skill(arguments.get("name", ""))
-            self.renderer.receive_tool_result(result)
+            self.renderer.event_tool_result(result)
             return result, "text"
-        
+
         if "." in tool_name: toolkit_name, method_name = tool_name.rsplit(".", 1)
         else: return f"Error: Invalid tool name '{tool_name}'", "text"
         
         if toolkit_name not in self.BUILTIN_TOOLKIT_PREFIXES and toolkit_name not in self.toolkits:
             if not self._is_skill_tool_allowed(toolkit_name):
                 error_msg = f"Error: Skill '{toolkit_name}' documentation not loaded. Call skills.load_skill with name='{toolkit_name}' first."
-                self.renderer.receive_tool_result(error_msg)
+                self.renderer.event_tool_result(error_msg)
                 return error_msg, "text"
 
         toolkit = None
@@ -196,7 +196,7 @@ class Agent:
         schema = toolkit._schemas.get(method_name, {})
         cast_error = self._cast_arguments(arguments, schema, tool_name)
         if cast_error:
-            self.renderer.receive_tool_result(cast_error)
+            self.renderer.event_tool_result(cast_error)
             return cast_error, "text"
         
         toolkit._lc_context = Context(session=self.session, config=self.session.config)
@@ -206,11 +206,11 @@ class Agent:
         if self.gate_level is not None and tool_gate >= self.gate_level:
             if not self._confirm_gate(tool_name, tool_gate, arguments):
                 denied_msg = f"Tool execution denied by user at gate level {self.gate_level} (tool requires level {tool_gate})"
-                self.renderer.receive_tool_result(denied_msg)
+                self.renderer.event_tool_result(denied_msg)
                 return denied_msg, "text"
         
         result = toolkit.dispatch(tool_name=method_name, arguments=arguments, gate_level=self.gate_level)
-        self.renderer.receive_tool_result(result, modality)
+        self.renderer.event_tool_result(result, modality)
         
         return result, modality
     
@@ -285,7 +285,7 @@ class Agent:
     
     def _confirm_gate(self, tool_name: str, tool_gate: int, arguments: Dict[str, Any]) -> bool:
         if not self.renderer: return False
-        else: return self.renderer.receive_gate_request(tool_name, tool_gate, arguments)
+        else: return self.renderer.event_gate_request(tool_name, tool_gate, arguments)
     
     def _is_skill_tool_allowed(self, skill_name: str) -> bool:
         if skill_name in self.session.loaded_skills: return True

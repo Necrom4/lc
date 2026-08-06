@@ -133,7 +133,9 @@ class TTYRenderer:
             self._md_streamer.finalize()
             self._md_streamer.reset()
 
-    def receive_gate_request(self, tool_name: str, tool_gate: int, arguments: Dict[str, any]) -> bool:
+    # Event receivers from agent
+
+    def event_gate_request(self, tool_name: str, tool_gate: int, arguments: Dict[str, any]) -> bool:
         if not self.can_prompt: return False
 
         args_display = []
@@ -157,7 +159,7 @@ class TTYRenderer:
             print()
             return False
 
-    def display_tool_call(self, tool_name: str, arguments: dict) -> None:
+    def event_tool_call(self, tool_name: str, arguments: dict) -> None:
         if not self._is_tty(): return
         if not self.stream_response: self.clear_thinking()
         self._guard_preparing()
@@ -174,7 +176,7 @@ class TTYRenderer:
 
         self.write("")
     
-    def receive_tool_result(self, result: str, modality: str = "text") -> None:
+    def event_tool_result(self, result: str, modality: str = "text") -> None:
         if not self._is_tty(): return
         self._guard_reasoning()
         self._guard_content()
@@ -191,32 +193,25 @@ class TTYRenderer:
             display = self._compact_multiline(result)
             if is_error: self.write(f"\n{self.RED}✗ Result:{self.RESET} {display}{self.RESET}\n\n")
             else:        self.write(f"\n{self.GREEN}✓ Result:{self.RESET} {display}{self.RESET}\n\n")
-
-    def _compact_multiline(self, text, limit=384):
-        display = text
-        if len(display) > limit: display = f"{display[:limit-1]}…"
-        lsep = f"{self.DIM}\\{self.RESET}"
-        display = f"{lsep}".join(display.rstrip().splitlines())
-        return display
     
-    def display_error(self, message: str) -> None:
+    def event_error(self, message: str) -> None:
         if not self._is_tty(): return
         self._guard_reasoning()
         self.write(f"\n{self.RED}✗ Error: {message}{self.RESET}\n")
 
-    def display_connecting(self) -> None:
+    def event_connecting(self) -> None:
         if not self._is_tty(): return
         self._guard_reasoning()
         self._spinner_shown = True
         self.write(f"\r{self.SYSTEM_ICON} {self.THINKING_ICON} Processing request...", end="")
 
-    def display_connected(self) -> None:
+    def event_connected(self) -> None:
         if not self._is_tty(): return
         self._guard_reasoning()
         self._spinner_shown = True
         self.write(f"\r{self.SYSTEM_ICON} {self.THINKING_ICON} Processing prompt...", end="")
 
-    def display_prepare_tool(self) -> None:
+    def event_prepare_tool(self) -> None:
         if not self._is_tty(): return
         self._guard_reasoning()
         self._guard_content()
@@ -227,7 +222,7 @@ class TTYRenderer:
             self.write(f"\r{self.SYSTEM_ICON} {self.THINKING_ICON} Preparing tool... {spinner} ", end="")
             self._last_frame = time.time()
 
-    def display_thinking(self, delta) -> None:
+    def event_thinking(self, delta) -> None:
         if not self._is_tty(): return
         spinner = random.choice(SPINNER_FRAMES)
         if self.stream_response:
@@ -247,23 +242,7 @@ class TTYRenderer:
                 else:                   self.write(f"\r{self.SYSTEM_ICON} {self.THINKING_ICON} Thinking... {spinner} ", end="")
                 self._last_frame = time.time()
 
-    def clear_thinking(self) -> None:
-        if not self._is_tty():
-            self._spinner_shown = False
-            return
-
-        if self._spinner_shown:
-            self.write(self.CLEAR_LINE, end="\r")
-            self._spinner_shown = False
-
-    ANSI_PATTERN = re.compile(r'\x1b\[[0-9;]*m')
-    
-    def _stdout_sanitize(self, text: str) -> str:
-        strip_ansi = False
-        if strip_ansi: return self.ANSI_PATTERN.sub('', text)
-        else:          return text
-
-    def display_response(self, content: str, reasoning_content: Optional[str] = None) -> None:
+    def event_response(self, content: str, reasoning_content: Optional[str] = None) -> None:
         output_trail = self.output_trail
         if self._is_tty():
             if reasoning_content and self.show_reasoning: self.display_reasoning_content(reasoning_content)
@@ -282,10 +261,33 @@ class TTYRenderer:
             if content:
                 self._final = self._stdout_sanitize(content).rstrip()
                 self.write(self._final, end="\n")
+
+    def clear_thinking(self) -> None:
+        if not self._is_tty():
+            self._spinner_shown = False
+            return
+
+        if self._spinner_shown:
+            self.write(self.CLEAR_LINE, end="\r")
+            self._spinner_shown = False
     
     def format_markdown(self, text: str) -> str:
         if self._render_markdown and self._md_formatter: return self._md_formatter.format_block(text)
         return text
+
+    ANSI_PATTERN = re.compile(r'\x1b\[[0-9;]*m')
+    
+    def _stdout_sanitize(self, text: str) -> str:
+        strip_ansi = False
+        if strip_ansi: return self.ANSI_PATTERN.sub('', text)
+        else:          return text
+
+    def _compact_multiline(self, text, limit=384):
+        display = text
+        if len(display) > limit: display = f"{display[:limit-1]}…"
+        lsep = f"{self.DIM}\\{self.RESET}"
+        display = f"{lsep}".join(display.rstrip().splitlines())
+        return display
 
 
 SPINNER_FRAMES = ['□□□□□□□□', '■□□□□□□□', '□■□□□□□□', '□□■□□□□□', '□□□■□□□□', '□□□□■□□□', '□□□□□■□□', '□□□□□□■□',
