@@ -21,6 +21,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
     
     parser.add_argument("command", nargs="?", help="Natural language command to execute (omit for interactive mode if -i specified)")
     parser.add_argument("-i", "--interactive", action="store_true", help="Enter interactive mode after executing command (if any)")
+    parser.add_argument("-s", "--service", action="store_true", help="Enter service mode after executing command (if any)")
     parser.add_argument("-g", "--gate", type=int, metavar="LEVEL", help="Enable gating for operations at or above LEVEL (0-3)")
     parser.add_argument("-c", "--config", type=str, metavar="PATH", help="Path to configuration directory (default: ~/.lc or ~/.config/lc)")
     parser.add_argument("-r", "--resume", action="store_true", help="Resume previous session (implies -i)")
@@ -28,10 +29,13 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("-n", "--name", type=str, metavar="NAME", help="Name for new session (for easy reference later)")
     parser.add_argument("-m", "--model", type=str, metavar="NAME", help="Use named model configuration from config")
     parser.add_argument("-R", "--rebuild", action="store_true", help="Rebuild system prompt on resume (invalidates KV-cache, loads new skills, etc.)")
-    parser.add_argument("-l", "--list-sessions", action="store_true", help="List available sessions and exit")
-    parser.add_argument("-S", "--inspect-session", type=str, metavar="ID|PATH", help="Inspect session by ID/name or path to msgpack file")
-    parser.add_argument("-f", "--follow", action="store_true", help="Follow session updates (stream mode, use with --inspect-session)")
+    parser.add_argument("-l", "--sessions", action="store_true", help="List available sessions and exit")
+    parser.add_argument("-S", "--inspect", type=str, metavar="ID|PATH", help="Inspect session by ID/name or path to msgpack file")
+    parser.add_argument("-f", "--follow", action="store_true", help="Follow session updates (stream mode, use with --inspect)")
     parser.add_argument("-M", "--no-markdown", action="store_true", help="Disable markdown rendering, even if enabled in config")
+    parser.add_argument("-P", "--planes", action="store_true", help="List available control planes and exit")
+    parser.add_argument("-p", "--plane", type=str, metavar="PLANE", help="Desired control plane for service mode")
+    parser.add_argument("-d", "--detach", action="store_true", help="Detach and background in service mode")
     parser.add_argument("--docs", action="store_true", help="Display essential documentation for lc")
     parser.add_argument("--readme", action="store_true", help="Display the readme")
     parser.add_argument("--guide", action="store_true", help="Display the guide")
@@ -709,10 +713,14 @@ def main() -> int:
             args.guide = True
             args.examples = True
 
+        if args.readme or args.guide:
+            from .rendering.markdown import MarkdownFormatter
+            md_formatter = MarkdownFormatter()
+
         if args.readme:
-            with open(data_path("README.md"), "rb") as fh: print(fh.read().decode("utf-8"))
+            with open(data_path("README.md"), "rb") as fh: print(md_formatter.format_block(fh.read().decode("utf-8")).rstrip().lstrip())
         if args.guide:
-            with open(data_path("GUIDE.md"), "rb") as fh: print(fh.read().decode("utf-8"))
+            with open(data_path("GUIDE.md"), "rb") as fh: print(md_formatter.format_block(fh.read().decode("utf-8")).rstrip().lstrip())
         
         if args.examples:
             examples_path = data_path("examples")
@@ -729,13 +737,13 @@ def main() -> int:
         config = Config.load(config_path)
         
         # Handle session listing
-        if args.list_sessions: return list_sessions(config)
+        if args.sessions: return list_sessions(config)
         
         # Handle session inspection
-        if args.inspect_session:
+        if args.inspect:
             # Handle follow mode (streaming)
-            if args.follow: return follow_session(config, args.inspect_session, verbose=args.verbose)
-            else:           return inspect_session(config, args.inspect_session, verbose=args.verbose)
+            if args.follow: return follow_session(config, args.inspect, verbose=args.verbose)
+            else:           return inspect_session(config, args.inspect, verbose=args.verbose)
 
         stream_output = config.display.get("stream_output", True)
         
