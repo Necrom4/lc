@@ -502,7 +502,6 @@ class Session:
             self.degraded = True
 
     def execute(self, command: str, gate_level: Optional[int] = None, stdin_context: Optional[str] = None) -> ExecutionResult:
-
         pid = self._lock()
         if not pid == self.SESSION_IDLE: return ExecutionResult(success=False, error=f"Session in execution and locked by PID {pid}")
         else:
@@ -531,6 +530,14 @@ class Session:
             except Exception as e: return ExecutionResult(success=False, error=str(e))
             finally: self._unlock()
     
+    ######################
+    # Persistent daemon  #
+    ######################
+
+    def run_persistent(self, gate_level: Optional[int] = None) -> int:
+        # TODO: Implement
+        return 0
+
     ###################################
     # Direct command-line interaction #
     ###################################
