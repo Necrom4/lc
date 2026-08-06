@@ -13,37 +13,37 @@ from .util import GATE_DESCRIPTIONS
 
 
 class TTYRenderer:
-    RESET = "\033[0m"
-    BOLD = "\033[1m"
-    DIM = "\033[2m"
-    ITALIC = "\033[3m"
-    UNDERLINE = "\033[4m"
+    RESET      = "\033[0m"
+    BOLD       = "\033[1m"
+    DIM        = "\033[2m"
+    ITALIC     = "\033[3m"
+    UNDERLINE  = "\033[4m"
 
-    RED = "\033[31m"
-    GREEN = "\033[32m"
-    YELLOW = "\033[33m"
-    BLUE = "\033[34m"
-    MAGENTA = "\033[35m"
-    CYAN = "\033[36m"
+    RED        = "\033[31m"
+    GREEN      = "\033[32m"
+    YELLOW     = "\033[33m"
+    BLUE       = "\033[34m"
+    MAGENTA    = "\033[35m"
+    CYAN       = "\033[36m"
 
     CLEAR_LINE = "\x1b[2K"
-    MOVE_UP = "\033[A"
+    MOVE_UP    = "\033[A"
 
-    THINKING_ICON = "⧖"
+    THINKING_ICON      = "⧖"
     DONE_THINKING_ICON = "⧗"
-    SYSTEM_ICON = "⚙"
+    SYSTEM_ICON        = "⚙"
 
     FRAME_INTERVAL = 0.025
 
-    def __init__(self, stream=None, show_reasoning: bool = True, stream_response: bool = False, 
-                 mode: str = "tty", render_markdown: bool = True, output_trail: str = "\n"):
+    def __init__(self, session, stream=None, show_reasoning: bool = True, stream_response: bool = False, 
+                 render_markdown: bool = True, output_trail: str = "\n"):
 
         self.stream = stream or sys.stdout
-        self.mode = mode
+        self.mode = "tty" if sys.stdout.isatty() else "pipe"
         self.can_prompt = sys.stdin.isatty() and sys.stdout.isatty()
-        self.show_reasoning = show_reasoning and (mode == "tty")
-        self.stream_response = stream_response and (mode == "tty")
-        self._render_markdown = render_markdown and (mode == "tty")
+        self.show_reasoning   = session.config.display.get("show_reasoning", True)   and self.mode == "tty"
+        self.stream_response  = session.config.display.get("stream_output", False)   and self.mode == "tty"
+        self._render_markdown = session.config.display.get("render_markdown", False) and self.mode == "tty" and render_markdown
         
         self._buffer = ""
         self._in_reasoning = False
@@ -81,25 +81,6 @@ class TTYRenderer:
             self._in_reasoning = False
             self.write(f"{self.RESET}\n", end="")
             if not self.stream_response: self.write("\n", end="")
-
-    def _guard_reasoning(self):
-        if self.show_reasoning and self._in_reasoning:
-            self.end_reasoning()
-            self.write("\n", end="")
-
-        if self.show_reasoning == False and self._in_reasoning:
-            self._in_reasoning = False
-            self.write(f"{self.RESET}\r{self.CLEAR_LINE}", end="")
-
-    def _guard_content(self):
-        if self._last_streamed == "content":
-            self.write("\n", end="\n")
-            self._last_streamed = None
-
-    def _guard_preparing(self):
-        if self._last_streamed == "preparing":
-            self.write(self.CLEAR_LINE, end="\r")
-            self._last_streamed = None
     
     # Display reasoning content if enabled.
     # Called after receiving a complete response with reasoning_content.
@@ -133,7 +114,9 @@ class TTYRenderer:
             self._md_streamer.finalize()
             self._md_streamer.reset()
 
-    # Event receivers from agent
+    ##############################
+    # Event receivers from agent #
+    ##############################
 
     def event_gate_request(self, tool_name: str, tool_gate: int, arguments: Dict[str, any]) -> bool:
         if not self.can_prompt: return False
@@ -276,6 +259,29 @@ class TTYRenderer:
         return text
 
     ANSI_PATTERN = re.compile(r'\x1b\[[0-9;]*m')
+
+    ##################
+    # Output Helpers #
+    ##################
+
+    def _guard_reasoning(self):
+        if self.show_reasoning and self._in_reasoning:
+            self.end_reasoning()
+            self.write("\n", end="")
+
+        if self.show_reasoning == False and self._in_reasoning:
+            self._in_reasoning = False
+            self.write(f"{self.RESET}\r{self.CLEAR_LINE}", end="")
+
+    def _guard_content(self):
+        if self._last_streamed == "content":
+            self.write("\n", end="\n")
+            self._last_streamed = None
+
+    def _guard_preparing(self):
+        if self._last_streamed == "preparing":
+            self.write(self.CLEAR_LINE, end="\r")
+            self._last_streamed = None
     
     def _stdout_sanitize(self, text: str) -> str:
         strip_ansi = False

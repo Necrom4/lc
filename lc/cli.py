@@ -334,7 +334,7 @@ def follow_session(config: Config, session_ref: str, verbose: bool = True) -> in
     
     return 0
 
-def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", verbose: bool = True) -> int:
+def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> int:
     from lc.session import SessionManager
     from RNS.vendor import umsgpack
     from pathlib import Path
@@ -370,7 +370,7 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
     
     # Format as markdown
     lines = []
-    is_pipe = output_mode == "pipe"
+    is_pipe = not sys.stdout.isatty()
     
     def add(line: str = ""): lines.append(line)
     
@@ -734,18 +734,8 @@ def main() -> int:
         # Handle session inspection
         if args.inspect_session:
             # Handle follow mode (streaming)
-            if args.follow:
-                return follow_session(config, args.inspect_session, verbose=args.verbose)
-            
-            # Detect TTY state for output formatting
-            stdout_is_tty = sys.stdout.isatty()
-            output_mode = "tty" if stdout_is_tty else "pipe"
-            return inspect_session(config, args.inspect_session, output_mode=output_mode, verbose=args.verbose)
-        
-        # Detect TTY states for input prompting and output formatting
-        stdin_is_tty = sys.stdin.isatty()
-        stdout_is_tty = sys.stdout.isatty()
-        output_mode = "tty" if stdout_is_tty else "pipe"
+            if args.follow: return follow_session(config, args.inspect_session, verbose=args.verbose)
+            else:           return inspect_session(config, args.inspect_session, verbose=args.verbose)
 
         stream_output = config.display.get("stream_output", True)
         
@@ -774,27 +764,28 @@ def main() -> int:
                                            model_override=args.model)
 
         if command:
-            result = session.execute(command, gate_level=args.gate, output_mode=output_mode, stdin_context=stdin_context)
+            result = session.execute(command, gate_level=args.gate, stdin_context=stdin_context)
             
             if result.error:
                 print(f"Error: {result.error}", file=sys.stderr)
                 return 1
             
             if not args.interactive:
-                if config.display["stream_output"] == True and output_mode == "tty": print("")
+                if config.display["stream_output"] == True and sys.stdout.isatty(): print("")
                 return 0
         
         # Interactive mode
-        if output_mode == "tty" and (args.interactive or args.resume or not command):
+        if sys.stdout.isatty() and (args.interactive or args.resume or not command):
             if command and stream_output: print("\n")
             if command and not stream_output: print("")
-            return session.run_interactive(gate_level=args.gate, output_mode=output_mode)
+            return session.run_interactive(gate_level=args.gate)
         
         return 0
         
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
         return 130
+
     except Exception as e:
         if args.verbose:
             import traceback

@@ -501,8 +501,7 @@ class Session:
             RNS.log(f"Could not remove session lock {lockfile_path}, the contained exception was: {e}", RNS.LOG_ERROR)
             self.degraded = True
 
-    def execute(self, command: str, gate_level: Optional[int] = None, output_mode: str = "tty",
-                stdin_context: Optional[str] = None) -> ExecutionResult:
+    def execute(self, command: str, gate_level: Optional[int] = None, stdin_context: Optional[str] = None) -> ExecutionResult:
 
         pid = self._lock()
         if not pid == self.SESSION_IDLE: return ExecutionResult(success=False, error=f"Session in execution and locked by PID {pid}")
@@ -517,8 +516,8 @@ class Session:
                 model_backend = self._create_model_backend()
                 toolkits = self._load_toolkits()
 
-                agent = Agent(session=self, model_backend=model_backend, toolkits=toolkits, gate_level=gate_level,
-                              output_mode=output_mode, disable_markdown=self._disable_markdown)
+                agent = Agent(session=self, model_backend=model_backend, toolkits=toolkits,
+                              gate_level=gate_level, disable_markdown=self._disable_markdown)
 
                 if self._is_interactive: agent.renderer.output_trail = ""
 
@@ -592,7 +591,7 @@ class Session:
         
         print(f"\n{'─' * 60}\n")
 
-    def run_interactive(self, gate_level: Optional[int] = None, output_mode: str = "tty") -> int:
+    def run_interactive(self, gate_level: Optional[int] = None) -> int:
         if self._is_resumed: self._display_resume_context()
         self._is_interactive = True
 

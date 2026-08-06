@@ -16,20 +16,13 @@ if TYPE_CHECKING: from lc.session import Session
 class Agent:
     
     def __init__(self, session: "Session", model_backend, toolkits: Dict[str, Any],
-                 gate_level: Optional[int] = None, disable_markdown=False, output_mode: str = "tty"):
+                 gate_level: Optional[int] = None, disable_markdown=False):
 
-        self.session     = session
-        self.model       = model_backend
-        self.toolkits    = toolkits
-        self.gate_level  = gate_level
-        self.output_mode = output_mode
-        show_reasoning   = session.config.display.get("show_reasoning", True) and output_mode == "tty"
-        stream_response  = session.config.display.get("stream_output", False) and output_mode == "tty"
-        render_markdown  = session.config.display.get("render_markdown", False) and output_mode == "tty" and not disable_markdown
-        self.renderer    = TTYRenderer(show_reasoning=show_reasoning, stream_response=stream_response, mode=output_mode, render_markdown=render_markdown)
-        self.show_reasoning   = show_reasoning
-        self.stream_response  = stream_response
-        self.render_markdown  = render_markdown
+        self.session          = session
+        self.model            = model_backend
+        self.toolkits         = toolkits
+        self.gate_level       = gate_level
+        self.renderer         = TTYRenderer(session=session, render_markdown=not disable_markdown)
         self.quirks           = get_quirk_registry(session.config)
         self.enabled_quirks   = model_backend.config.get("quirks", [])
     
@@ -89,7 +82,7 @@ class Agent:
         self.renderer.event_connecting()
         
         try:
-            if self.stream_response:
+            if self.renderer.stream_response:
                 response = self.model.complete(messages=self.session.conversation, tools=tools if tools else None, chunk_callback=self._got_chunk)
                 # Finalize streaming to flush markdown buffers
                 self.renderer.finalize_stream()
@@ -99,7 +92,7 @@ class Agent:
 
         except Exception as e:
             # Ensure stream is finalized even on error
-            if self.stream_response:
+            if self.renderer.stream_response:
                 self.renderer.finalize_stream()
             raise e
     
