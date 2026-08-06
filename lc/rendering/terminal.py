@@ -9,6 +9,7 @@ import random
 from typing import Optional
 
 from .markdown import MarkdownFormatter, StreamingMarkdownRenderer
+from .util import GATE_DESCRIPTIONS
 
 
 class TTYRenderer:
@@ -39,6 +40,7 @@ class TTYRenderer:
 
         self.stream = stream or sys.stdout
         self.mode = mode
+        self.can_prompt = sys.stdin.isatty() and sys.stdout.isatty()
         self.show_reasoning = show_reasoning and (mode == "tty")
         self.stream_response = stream_response and (mode == "tty")
         self._render_markdown = render_markdown and (mode == "tty")
@@ -131,6 +133,30 @@ class TTYRenderer:
             self._md_streamer.finalize()
             self._md_streamer.reset()
 
+    def receive_gate_request(self, tool_name: str, tool_gate: int, arguments: Dict[str, any]) -> bool:
+        if not self.can_prompt: return False
+
+        args_display = []
+        gate_desc = GATE_DESCRIPTIONS.get(tool_gate, f"level {tool_gate}")        
+        for key, value in arguments.items():
+            value_str = str(value)
+            value_str = value_str.replace('\n', '\\n')
+            args_display.append(f"  {key}: {value_str}")
+
+        args_str = '\n'.join(args_display) if args_display else "  (no arguments)"
+
+        print(f"\n⚠ Gate level {tool_gate} ({gate_desc})")
+        print(f"Tool: {tool_name}")
+        print(f"Arguments:\n{args_str}")
+
+        try:
+            response = input("Allow? [y/N] ").strip().lower()
+            return response in ('y', 'yes')
+
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+
     def display_tool_call(self, tool_name: str, arguments: dict) -> None:
         if not self._is_tty(): return
         if not self.stream_response: self.clear_thinking()
@@ -148,7 +174,7 @@ class TTYRenderer:
 
         self.write("")
     
-    def display_tool_result(self, result: str, modality: str = "text") -> None:
+    def receive_tool_result(self, result: str, modality: str = "text") -> None:
         if not self._is_tty(): return
         self._guard_reasoning()
         self._guard_content()

@@ -745,7 +745,6 @@ def main() -> int:
         # Detect TTY states for input prompting and output formatting
         stdin_is_tty = sys.stdin.isatty()
         stdout_is_tty = sys.stdout.isatty()
-        can_prompt = stdin_is_tty and stdout_is_tty
         output_mode = "tty" if stdout_is_tty else "pipe"
 
         stream_output = config.display.get("stream_output", True)
@@ -775,7 +774,7 @@ def main() -> int:
                                            model_override=args.model)
 
         if command:
-            result = session.execute(command, gate_level=args.gate, can_prompt=can_prompt, output_mode=output_mode, stdin_context=stdin_context)
+            result = session.execute(command, gate_level=args.gate, output_mode=output_mode, stdin_context=stdin_context)
             
             if result.error:
                 print(f"Error: {result.error}", file=sys.stderr)
@@ -789,7 +788,7 @@ def main() -> int:
         if output_mode == "tty" and (args.interactive or args.resume or not command):
             if command and stream_output: print("\n")
             if command and not stream_output: print("")
-            return session.run_interactive(gate_level=args.gate, can_prompt=can_prompt, output_mode=output_mode)
+            return session.run_interactive(gate_level=args.gate, output_mode=output_mode)
         
         return 0
         

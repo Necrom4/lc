@@ -14,20 +14,14 @@ if TYPE_CHECKING: from lc.session import Session
 
 
 class Agent:
-
-    GATE_DESCRIPTIONS = { 0: "read-only operations",
-                          1: "file write operations",
-                          2: "command execution (read-only)",
-                          3: "destructive/destructive execution" }
     
-    def __init__(self, session: "Session", model_backend, toolkits: Dict[str, Any], gate_level: Optional[int] = None, can_prompt: bool = False,
-                 disable_markdown=False, output_mode: str = "tty"):
+    def __init__(self, session: "Session", model_backend, toolkits: Dict[str, Any],
+                 gate_level: Optional[int] = None, disable_markdown=False, output_mode: str = "tty"):
 
         self.session     = session
         self.model       = model_backend
         self.toolkits    = toolkits
         self.gate_level  = gate_level
-        self.can_prompt  = can_prompt
         self.output_mode = output_mode
         show_reasoning   = session.config.display.get("show_reasoning", True) and output_mode == "tty"
         stream_response  = session.config.display.get("stream_output", False) and output_mode == "tty"
@@ -178,7 +172,7 @@ class Agent:
 
         if tool_name == "skills.load_skill": 
             result = self._load_skill(arguments.get("name", ""))
-            self.renderer.display_tool_result(result)
+            self.renderer.receive_tool_result(result)
             return result, "text"
         
         if "." in tool_name: toolkit_name, method_name = tool_name.rsplit(".", 1)
@@ -187,7 +181,7 @@ class Agent:
         if toolkit_name not in self.BUILTIN_TOOLKIT_PREFIXES and toolkit_name not in self.toolkits:
             if not self._is_skill_tool_allowed(toolkit_name):
                 error_msg = f"Error: Skill '{toolkit_name}' documentation not loaded. Call skills.load_skill with name='{toolkit_name}' first."
-                self.renderer.display_tool_result(error_msg)
+                self.renderer.receive_tool_result(error_msg)
                 return error_msg, "text"
 
         toolkit = None
@@ -202,7 +196,7 @@ class Agent:
         schema = toolkit._schemas.get(method_name, {})
         cast_error = self._cast_arguments(arguments, schema, tool_name)
         if cast_error:
-            self.renderer.display_tool_result(cast_error)
+            self.renderer.receive_tool_result(cast_error)
             return cast_error, "text"
         
         toolkit._lc_context = Context(session=self.session, config=self.session.config)
@@ -212,11 +206,11 @@ class Agent:
         if self.gate_level is not None and tool_gate >= self.gate_level:
             if not self._confirm_gate(tool_name, tool_gate, arguments):
                 denied_msg = f"Tool execution denied by user at gate level {self.gate_level} (tool requires level {tool_gate})"
-                self.renderer.display_tool_result(denied_msg)
+                self.renderer.receive_tool_result(denied_msg)
                 return denied_msg, "text"
         
         result = toolkit.dispatch(tool_name=method_name, arguments=arguments, gate_level=self.gate_level)
-        self.renderer.display_tool_result(result, modality)
+        self.renderer.receive_tool_result(result, modality)
         
         return result, modality
     
@@ -290,28 +284,8 @@ class Agent:
         return None
     
     def _confirm_gate(self, tool_name: str, tool_gate: int, arguments: Dict[str, Any]) -> bool:
-        if not self.can_prompt: return False
-        
-        args_display = []
-        gate_desc = self.GATE_DESCRIPTIONS.get(tool_gate, f"level {tool_gate}")        
-        for key, value in arguments.items():
-            value_str = str(value)
-            value_str = value_str.replace('\n', '\\n')
-            args_display.append(f"  {key}: {value_str}")
-
-        args_str = '\n'.join(args_display) if args_display else "  (no arguments)"
-
-        print(f"\n⚠ Gate level {tool_gate} ({gate_desc})")
-        print(f"Tool: {tool_name}")
-        print(f"Arguments:\n{args_str}")
-
-        try:
-            response = input("Allow? [y/N] ").strip().lower()
-            return response in ('y', 'yes')
-        
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return False
+        if not self.renderer: return False
+        else: return self.renderer.receive_gate_request(tool_name, tool_gate, arguments)
     
     def _is_skill_tool_allowed(self, skill_name: str) -> bool:
         if skill_name in self.session.loaded_skills: return True
