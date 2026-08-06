@@ -120,11 +120,12 @@ class Config:
             configured_models = data.get("models", {})
             for model in [m for m in configured_models if not m in models_args]:
                 model_data = ConfigObj(configured_models[model], configspec=model_spec, write_empty_values=True)
-                if not model_data.get("sysprompt", False): model_data["sysprompt"] = "system.jinja"
-                if not model_data.get("api_key",   False): model_data["api_key"]   = ""
-                if not model_data.get("vision",    False): model_data["vision"]    = False
-                if not model_data.get("quirks",    False): model_data["quirks"]    = []
-                if isinstance(model_data["quirks"], str):  model_data["quirks"]    = [model_data["quirks"]]
+                if not model_data.get("sysprompt",         False): model_data["sysprompt"]         = "system.jinja"
+                if not model_data.get("api_key",           False): model_data["api_key"]           = ""
+                if not model_data.get("vision",            False): model_data["vision"]            = False
+                if not model_data.get("preserve_thinking", False): model_data["preserve_thinking"] = False
+                if not model_data.get("quirks",            False): model_data["quirks"]            = []
+                if isinstance(model_data["quirks"], str): model_data["quirks"] = [model_data["quirks"]]
 
                 model_validation = model_data.validate(Validator())
                 if not model_validation == True and is_invalid(model_validation):
@@ -246,6 +247,7 @@ max_tokens = integer
 context_limit = integer
 context_shift_factor = float
 quirks = list
+preserve_thinking = boolean
 """
 
 CONFIG_SPEC = """
@@ -303,6 +305,7 @@ DEFAULT_CONFIG = """
     max_tokens = 32768
     context_limit = 200000
     context_shift_factor = 0.35
+    preserve_thinking = no
 
 # Add more model configurations as needed:
 # [[fast-model]]

@@ -23,6 +23,7 @@ class OpenAIBackend(ModelBackend):
         self.api_key = config.get("api_key", "")
         self.temperature = config.get("temperature", 0.7)
         self.max_tokens = config.get("max_tokens", 32768)
+        self.preserve_thinking = config.get("preserve_thinking", False)
     
     def complete(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None, chunk_callback: Optional[callable] = None) -> Dict[str, Any]:
         return self._complete(messages, tools, chunk_callback)
@@ -42,7 +43,8 @@ class OpenAIBackend(ModelBackend):
             
             # Remove reasoning_content from historical turns (at or before last user message)
             # Preserve reasoning_content only within the current assistant flow (after last user)
-            if i <= last_user_idx:
+            # Unless preserve_thinking is enabled for the model
+            if i <= last_user_idx and not self.preserve_thinking:
                 clean_msg.pop("reasoning_content", None)
             
             # Handle assistant messages with tool_calls
