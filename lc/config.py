@@ -301,6 +301,7 @@ DEFAULT_CONFIG = """
     api_key =
     sysprompt = system.jinja
     vision = yes
+    preserve_thinking = no
     temperature = 0.7
     max_tokens = 32768
     context_limit = 200000
