@@ -15,7 +15,6 @@ if TYPE_CHECKING: from lc.session import Session
 class Agent:
     
     def __init__(self, session: "Session", model_backend, control_plane, toolkits: Dict[str, Any], gate_level: Optional[int] = None):
-
         self.session          = session
         self.model            = model_backend
         self.toolkits         = toolkits

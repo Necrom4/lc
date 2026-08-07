@@ -770,7 +770,6 @@ def main() -> int:
         session = Session.create_or_resume(config=config, resume=args.resume or bool(args.session_id), session_id=args.session_id,
                                            session_name=args.name, rebuild_system_prompt=args.rebuild, disable_markdown=args.no_markdown,
                                            model_override=args.model)
-
         if command:
             result = session.execute(command, gate_level=args.gate, stdin_context=stdin_context)
             
