@@ -281,9 +281,86 @@ class OpenAIBackend(ModelBackend):
         return result
 
     def synthesize_speech(self, text: str) -> Dict[str, Any]:
-        # TODO: Implement and return synthesized speech data
-        # or error result on failure
-        pass
+        attempts_left = self.REQUEST_TRIES
+
+        # Determine endpoint
+        endpoint = self.speech_url or self.base_url
+        if not endpoint:
+            return {"success": False, "audio": None, "format": None, "error": "No speech_url or base_url configured"}
+
+        endpoint = endpoint.rstrip("/")
+        if endpoint.endswith("/v1/audio/speech"): url = endpoint
+        elif endpoint.endswith("/v1"):            url = f"{endpoint}/audio/speech"
+        else:                                     url = f"{endpoint}/v1/audio/speech"
+
+        payload = {
+            "model": self.speech_model,
+            "input": text,
+            "voice": self.voice,
+            "response_format": self.voice_response_format,
+            "speed": self.speed,
+        }
+        if self.voice_language:
+            payload["language"] = self.voice_language
+
+        payload_json = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+        headers = {
+            "Content-Type": "application/json",
+            "Content-Length": str(len(payload_json)),
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        while attempts_left:
+            attempts_left -= 1
+            try:
+                # RNS.log("Sending speech synthesis request", RNS.LOG_DEBUG)
+                RNS.log(f"Sending speech synthesis request for:\n{text}", RNS.LOG_DEBUG)
+
+                old_timeout = socket.getdefaulttimeout()
+                socket.setdefaulttimeout(self.CONNECT_TIMEOUT)
+                try:
+                    req = urllib.request.Request(url, data=payload_json, headers=headers, method="POST")
+                    response = urllib.request.urlopen(req, timeout=self.READ_TIMEOUT)
+                finally:
+                    socket.setdefaulttimeout(old_timeout)
+
+                audio_data = response.read()
+                if not audio_data:
+                    return {"success": False, "audio": None, "format": None, "error": "Server returned empty audio data"}
+
+                RNS.log("Speech synthesis request succeeded", RNS.LOG_DEBUG)
+                return {
+                    "success": True,
+                    "audio": audio_data,
+                    "format": self.voice_response_format,
+                    "error": None,
+                }
+
+            except urllib.error.HTTPError as e:
+                RNS.log(f"HTTP error {e.code} during speech synthesis: {e.reason}", RNS.LOG_ERROR)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech synthesis in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+            except urllib.error.URLError as e:
+                RNS.log(f"Connection error during speech synthesis: {e.reason}", RNS.LOG_ERROR)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech synthesis in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+            except Exception as e:
+                RNS.log(f"Error during speech synthesis: {e}", RNS.LOG_ERROR)
+                RNS.trace_exception(e)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech synthesis in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+        return {"success": False, "audio": None, "format": None, "error": "Speech synthesis request failed"}
 
     def transcribe_speech(self, audio) -> Dict[str, Any]:
         # TODO: Implement and return transcribed text from

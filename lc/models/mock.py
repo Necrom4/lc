@@ -65,3 +65,12 @@ class MockBackend(ModelBackend):
                 "total_tokens": len(last_message) // 4 + 50
             }
         }
+
+    def synthesize_speech(self, text: str) -> Dict[str, Any]:
+        """Return a mock speech synthesis failure."""
+        return {
+            "success": False,
+            "audio": None,
+            "format": None,
+            "error": "Mock backend does not support speech synthesis",
+        }

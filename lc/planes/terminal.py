@@ -2,13 +2,19 @@
 
 import RNS
 
-import sys
 import re
+import os
+import sys
 import time
 import random
+import queue
+import tempfile
+import threading
+import subprocess
 from typing import Optional
 
 from lc.rendering.markdown import MarkdownFormatter, StreamingMarkdownRenderer
+from lc.rendering.speech import StreamingSpeechPreprocessor
 from lc.rendering.util import GATE_DESCRIPTIONS
 
 
@@ -46,7 +52,32 @@ class TTYRenderer:
         self._render_markdown = session.config.display.get("render_markdown", False) and self.mode == "tty" and render_markdown
         self._tts             = session.config.display.get("tts", False)             and self.mode == "tty"
         self._stt             = session.config.display.get("stt", False)             and self.mode == "tty"
-        
+
+        # Validate TTS model configuration
+        if self._tts:
+            model_cfg = self.session.config.model
+            speech_url = model_cfg.get("speech_url")
+            speech_model = model_cfg.get("speech_model")
+            if not speech_url or not speech_model:
+                RNS.log("TTS enabled but speech_url or speech_model not configured, disabling TTS", RNS.LOG_WARNING)
+                self._tts = False
+
+        if self._tts:
+            self._speech_buffer = ""
+            self._speech_backend_warmed = False
+            self._speech_queue = queue.Queue()
+            self._speech_audio_queue = queue.Queue()
+            self._speech_dispatch_lock = threading.Lock()
+            self._speech_tempdir = tempfile.TemporaryDirectory(prefix="lc_speech_")
+            self._speech_backend = None
+            self._speech_seq = 0
+            self._speech_synth_active = threading.Event()
+            self._speech_preprocessor = StreamingSpeechPreprocessor()
+            self._speech_synth_thread = threading.Thread(target=self._speech_synth_loop, daemon=True)
+            self._speech_play_thread = threading.Thread(target=self._speech_play_loop, daemon=True)
+            self._speech_synth_thread.start()
+            self._speech_play_thread.start()
+
         self._buffer = ""
         self._in_reasoning = False
         self._reasoning_content = ""
@@ -231,16 +262,16 @@ class TTYRenderer:
             
             if content and not self.stream_response:
                 self.clear_thinking()
-
-                if self._tts:
-                    self.speech_enqueue(content.rstrip().lstrip())
-                    self.speech_finalize()
                 
                 if self._render_markdown and self._md_formatter:
                     formatted = self._md_formatter.format_block(content).rstrip().lstrip()
                     self.write(f"{formatted}", end=output_trail)
                 
                 else: self.write(f"{content.rstrip().lstrip()}", end=output_trail)
+
+                if self._tts:
+                    self.speech_enqueue(content.rstrip().lstrip())
+                    self.speech_finalize()
 
         # Pipe mode: Final, raw output only
         else:
@@ -259,60 +290,264 @@ class TTYRenderer:
     # Speech Handling #
     ###################
 
-    SPEECH_MAX_INFLIGHT = 2
-    SPEECH_QUEUE_TRIGGER_CHARACTERS = 375
-    SPEECH_QUEUE_TRIGGER_SENTENCES  = 2
-    SPEECH_QUEUE_TRIGGER_PARAGRAPHS = 1
-    def speech_enqueue(self, chunk) -> None:
-        # TODO: Implement
-        # Receive an arbitrarily sized response chunk for
-        # enqueuing into the pending speech queue.
-        #
-        # Hand to pre-processing function to strip sections
-        # such as code & math blocks, tables, diagrams, and
-        # replace with a speech-appropriate placeholder such as
-        # "see this code" or "have a look at this table". Also
-        # naturalize inline math to STT-appropriate text, strip
-        # markdown headers, et cetera.
-        #
-        # Continously track the height of the speech queue
-        # in terms of both characters, sentences and paragraphs.
-        # If any of these thresholds are reached, we must
-        # dispatch to the TTS model, to ensure continous speech
-        # streaming with relatively low latency (the user should
-        # not have to wait for a complete response for the speech
-        # to start). We must of course pre-process and remove
-        # irrelevant content *before* counting - large code blocks
-        # and other "unspeakable" content should not count towards
-        # the trigger limits.
-        pass
+    SPEECH_BLOCK_MAX_CHARS = 375
+    SPEECH_BLOCK_MIN_CHARS = 128
 
-    def speech_preprocess(self, block) -> None:
-        # TODO: Implement
-        # All LLM output -> speech-naturalized text happens
-        # in this method.
-        pass
+    ABBREVS = {
+        'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'vs', 'etc',
+        'eg', 'ie', 'fig', 'no', 'inc', 'ltd', 'corp', 'co', 'llc',
+        'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep',
+        'oct', 'nov', 'dec', 'st', 'nd', 'rd', 'th', 'vol', 'vols',
+        'pp', 'et', 'al'
+    }
+
+    def speech_enqueue(self, chunk: str) -> None:
+        if not self._tts: return
+        
+        clean = self._speech_preprocessor.feed(chunk)
+        if clean:
+            if self._speech_buffer and not self._speech_buffer[-1].isspace():
+                self._speech_buffer += "\n\n"
+            self._speech_buffer += clean
+
+        # Just buffer while generating
+        if not self._speech_dispatch_lock.locked() and self._speech_chunk_ready():
+            block, self._speech_buffer = self._get_speech_block(self._speech_buffer)
+            if block: self._speech_queue.put(block)
+
+    def _speech_chunk_ready(self):
+        buflen = len(self._speech_buffer)
+        if buflen < self.SPEECH_BLOCK_MIN_CHARS: return False
+        else:
+            if self._is_sentence_complete(self._speech_buffer): return True
+            elif buflen >= self.SPEECH_BLOCK_MAX_CHARS:         return True
+            else:                                               return False
+
+    def _get_speech_blocks(self, text: str) -> list[str]:
+        return self._split_speech_into_blocks(text, self.SPEECH_BLOCK_MAX_CHARS)
+
+    def _get_speech_block(self, text: str) -> tuple[str, str]:
+        blocks = self._split_speech_into_blocks(text, self.SPEECH_BLOCK_MAX_CHARS)
+        if not blocks: return None, text
+        first = blocks[0]
+        idx = text.find(first)
+        if idx != -1:
+            remainder = text[idx + len(first):].lstrip()
+        else:
+            remainder = text[len(first):].lstrip()
+        return first, remainder
+
+    def _is_sentence_complete(self, text: str) -> bool:
+        if text.endswith("\n"): return True 
+        text = text.strip()
+        if not text: return True
+        return text[-1] in ".!?:"
+
+    @staticmethod
+    def _find_split_points(text: str) -> list[int]:
+        """Return sorted list of indices where it's safe to split text."""
+        points = []
+        i = 0
+        while i < len(text):
+            if text[i] == '\n':
+                j = i
+                while j < len(text) and text[j] == '\n':
+                    j += 1
+                if j - i >= 2:
+                    points.append(j)
+                    i = j
+                    continue
+                i += 1
+                continue
+
+            if text[i] in '.!?':
+                # Skip ellipsis
+                if text[i] == '.' and i + 1 < len(text) and text[i + 1] == '.':
+                    i += 1
+                    continue
+
+                # Period between digits (decimals, version numbers)
+                if text[i] == '.' and i > 0 and text[i - 1].isdigit():
+                    k = i + 1
+                    if k < len(text) and text[k].isdigit():
+                        i += 1
+                        continue
+
+                # Abbreviation
+                if text[i] == '.':
+                    k = i - 1
+                    while k >= 0 and text[k].isalpha():
+                        k -= 1
+                    word = text[k + 1:i].lower()
+                    if word in TTYRenderer.ABBREVS:
+                        i += 1
+                        continue
+
+                # Next non-space is lowercase → not a sentence end
+                k = i + 1
+                while k < len(text) and text[k].isspace():
+                    k += 1
+                if k < len(text) and text[k].islower():
+                    i += 1
+                    continue
+
+                # Valid boundary. Consume this terminator and any following !?
+                k = i + 1
+                while k < len(text) and text[k] in '!?':
+                    k += 1
+                while k < len(text) and text[k].isspace():
+                    k += 1
+                points.append(k)
+                i = k
+                continue
+
+            i += 1
+
+        points = sorted(set(p for p in points if p > 0))
+        return points
+
+    @staticmethod
+    def _split_oversized(text: str, max_chunk: int) -> list[str]:
+        """Split text that exceeds max_chunk on clause then word boundaries."""
+        chunks = []
+        start = 0
+        while start < len(text):
+            remaining = len(text) - start
+            if remaining <= max_chunk:
+                chunk = text[start:].strip()
+                if chunk:
+                    chunks.append(chunk)
+                break
+
+            # Prefer splitting at the last comma/semicolon before max_chunk
+            end = start + max_chunk
+            best = -1
+            for i in range(start, end):
+                if text[i] in ',;':
+                    best = i + 1
+
+            if best == -1 or best == start:
+                # Fall back to last space before max_chunk
+                for i in range(end - 1, start, -1):
+                    if text[i].isspace():
+                        best = i
+                        break
+                if best == -1 or best == start:
+                    best = end  # hard split
+
+            chunk = text[start:best].strip()
+            if chunk:
+                chunks.append(chunk)
+            start = best
+
+        return [c for c in chunks if c]
+
+    @staticmethod
+    def _split_speech_into_blocks(text: str, max_chunk_size: int) -> list[str]:
+        text = text.strip()
+        if not text:
+            return []
+        if len(text) <= max_chunk_size:
+            return [text]
+
+        points = [0] + TTYRenderer._find_split_points(text) + [len(text)]
+        points = sorted(set(p for p in points if 0 <= p <= len(text)))
+
+        chunks = []
+        start = 0
+        idx = 1
+
+        while idx < len(points):
+            # Find the furthest split point we can reach from start
+            farthest = idx
+            while farthest < len(points) and points[farthest] - start <= max_chunk_size:
+                farthest += 1
+            farthest -= 1  # back up to last valid
+
+            if farthest < idx:
+                # No valid split point reachable; force split the next segment
+                end = points[idx]
+                segment = text[start:end].strip()
+                if segment:
+                    chunks.extend(TTYRenderer._split_oversized(segment, max_chunk_size))
+                start = end
+                idx += 1
+            else:
+                segment = text[start:points[farthest]].strip()
+                if segment:
+                    chunks.append(segment)
+                start = points[farthest]
+                idx = farthest + 1
+
+        trailing = text[start:].strip()
+        if trailing:
+            if len(trailing) <= max_chunk_size:
+                chunks.append(trailing)
+            else:
+                chunks.extend(TTYRenderer._split_oversized(trailing, max_chunk_size))
+
+        if len(chunks) > 1:
+            RNS.log(f"Split input into {len(chunks)} chunks", RNS.LOG_DEBUG)
+        return [c for c in chunks if c]
 
     def speech_finalize(self) -> None:
-        # TODO: Implement
-        # Ensure finalization of queued speech chunks.
-        pass
+        if not self._tts: return
+        clean = self._speech_preprocessor.finalize()
+        if clean:
+            if self._speech_buffer and not self._speech_buffer[-1].isspace():
+                self._speech_buffer += "\n\n"
+            self._speech_buffer += clean
+        if self._speech_buffer.strip():
+            for block in self._get_speech_blocks(self._speech_buffer):
+                self._speech_queue.put(block)
+            self._speech_buffer = ""
 
-    def speech_dispatch(self, block) -> None:
-        # TODO: Implement
-        # After buffering, chunking and pre-processing, the
-        # queued speech fragments are finally dispatched to
-        # the speech generation model in this method. We keep
-        # track of in-flight requests, and hold on dispatching
-        # more until currently in-flight < SPEECH_MAX_INFLIGHT.
-        # Once generated audio fragments are returned, we
-        # enqueue playback to a FIFO playback queue. For now,
-        # we can simply shell out to `aplay`, with a native
-        # player backend being added later. We should use a
-        # TemporaryDirectory to store intermediate/queued audio
-        # fragments, so that they are cleaned up on exit, but
-        # cached while the session is active.
-        pass
+    def speech_dispatch(self, block: str, warmup: bool = False) -> None:
+        if not self._tts: return
+        with self._speech_dispatch_lock:
+            backend = self._get_speech_backend()
+            try:
+                result = backend.synthesize_speech(block)
+                if result.get("success"):
+                    if warmup: RNS.log(f"Warming up speech synthesis backend...", RNS.LOG_DEBUG)
+                    else:
+                        fmt = result.get("format", "mp3")
+                        seq = self._speech_seq
+                        self._speech_seq += 1
+                        path = os.path.join(self._speech_tempdir.name, f"{seq}.{fmt}")
+                        with open(path, "wb") as f: f.write(result["audio"])
+                        self._speech_audio_queue.put(path)
+                
+                else: RNS.log(f"Speech synthesis failed: {result.get('error')}", RNS.LOG_ERROR)
+            except Exception as e: RNS.log(f"Speech dispatch error: {e}", RNS.LOG_ERROR)
+
+    def _get_speech_backend(self):
+        if self._speech_backend is None: self._speech_backend = self.session._create_model_backend()
+        return self._speech_backend
+
+    def _speech_synth_loop(self) -> None:
+        while True:
+            block = self._speech_queue.get()
+            self._speech_synth_active.set()
+            try: self.speech_dispatch(block)
+            except Exception as e: RNS.log(f"Speech synthesis thread error: {e}", RNS.LOG_ERROR)
+            self._speech_synth_active.clear()
+
+    def _speech_play_loop(self) -> None:
+        while True:
+            path = self._speech_audio_queue.get()
+            try: self._play_audio(path)
+            except Exception as e: RNS.log(f"Audio playback error: {e}", RNS.LOG_ERROR)
+            finally:
+                try: os.unlink(path)
+                except Exception as e: RNS.log(f"Could not remove temporary audio file at {path}: {e}", RNS.LOG_ERROR)
+
+    def _play_audio(self, path: str) -> None:
+        try:
+            subprocess.run(["mplayer", "-quiet", "-nolirc", "-really-quiet", path],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            RNS.log(f"mplayer playback failed: {e}", RNS.LOG_ERROR)
 
     ##################
     # Output Helpers #

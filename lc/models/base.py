@@ -3,7 +3,7 @@
 """Base model backend for lc."""
 
 import json
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Iterator
 
 class ModelBackend:
     """Abstract base for model backends."""
@@ -23,4 +23,20 @@ class ModelBackend:
     
     def complete_stream(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None) -> Iterator[str]:
         """Stream completion tokens (future implementation)."""
+        raise NotImplementedError
+
+    def synthesize_speech(self, text: str) -> Dict[str, Any]:
+        """
+        Synthesize speech from text.
+
+        Args:
+            text: Text to synthesize.
+
+        Returns:
+            Response dict with keys:
+                - success (bool)
+                - audio (bytes|None)
+                - format (str|None)
+                - error (str|None)
+        """
         raise NotImplementedError
