@@ -16,7 +16,7 @@ from RNS.vendor import umsgpack as mp
 
 from lc.config import Config
 from lc.agent import Agent
-from lc.rendering import TTYRenderer
+from lc.planes import TTYRenderer
 from lc.models.openai import OpenAIBackend
 from lc.models.mock import MockBackend
 from lc.context import ContextAnalyzer, ContextShiftManager
@@ -515,8 +515,10 @@ class Session:
                 model_backend = self._create_model_backend()
                 toolkits = self._load_toolkits()
 
-                agent = Agent(session=self, model_backend=model_backend, toolkits=toolkits,
-                              gate_level=gate_level, disable_markdown=self._disable_markdown)
+                control_plane = TTYRenderer(session=self, render_markdown=not self._disable_markdown)
+
+                agent = Agent(session=self, model_backend=model_backend, control_plane=control_plane,
+                              toolkits=toolkits, gate_level=gate_level)
 
                 output = agent.run_turn(command, checkpoint_callback=self.save)
 

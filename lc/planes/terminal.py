@@ -8,8 +8,8 @@ import time
 import random
 from typing import Optional
 
-from .markdown import MarkdownFormatter, StreamingMarkdownRenderer
-from .util import GATE_DESCRIPTIONS
+from lc.rendering.markdown import MarkdownFormatter, StreamingMarkdownRenderer
+from lc.rendering.util import GATE_DESCRIPTIONS
 
 
 class TTYRenderer:

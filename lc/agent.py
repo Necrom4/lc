@@ -6,7 +6,6 @@ import json
 from typing import List, Dict, Any, Optional, Iterator, Callable, TYPE_CHECKING
 
 from lc.config import Config
-from lc.rendering import TTYRenderer
 from lc.toolkit import Context
 from lc.quirks import get_quirk_registry
 
@@ -15,14 +14,13 @@ if TYPE_CHECKING: from lc.session import Session
 
 class Agent:
     
-    def __init__(self, session: "Session", model_backend, toolkits: Dict[str, Any],
-                 gate_level: Optional[int] = None, disable_markdown=False):
+    def __init__(self, session: "Session", model_backend, control_plane, toolkits: Dict[str, Any], gate_level: Optional[int] = None):
 
         self.session          = session
         self.model            = model_backend
         self.toolkits         = toolkits
         self.gate_level       = gate_level
-        self.control_plane    = TTYRenderer(session=session, render_markdown=not disable_markdown)
+        self.control_plane    = control_plane
         self.quirks           = get_quirk_registry(session.config)
         self.enabled_quirks   = model_backend.config.get("quirks", [])
     

@@ -9,7 +9,6 @@ Provides TTY-aware output with optional markdown formatting.
 import sys
 from typing import Optional, TextIO
 
-from .terminal import TTYRenderer
 from .markdown import MarkdownFormatter, StreamingMarkdownRenderer
 
-__all__ = ["TTYRenderer", "MarkdownFormatter", "StreamingMarkdownRenderer"]
+__all__ = ["MarkdownFormatter", "StreamingMarkdownRenderer"]
