@@ -74,6 +74,8 @@ class Config:
             if not "show_reasoning"  in data.get("display", {}): data["display"]["show_reasoning"]  = False
             if not "stream_output"   in data.get("display", {}): data["display"]["stream_output"]   = True
             if not "render_markdown" in data.get("display", {}): data["display"]["render_markdown"] = True
+            if not "tts"             in data.get("display", {}): data["display"]["tts"]             = False
+            if not "stt"             in data.get("display", {}): data["display"]["stt"]             = False
 
             if not data["stdin"].get("max_text_bytes", {}):   data["stdin"]["max_text_bytes"]   = 16384
             if not data["stdin"].get("max_binary_bytes", {}): data["stdin"]["max_binary_bytes"] = 512
@@ -242,12 +244,12 @@ model = string
 api_key = string
 sysprompt = string
 vision = boolean
+preserve_thinking = boolean
 temperature = float
 max_tokens = integer
 context_limit = integer
 context_shift_factor = float
 quirks = list
-preserve_thinking = boolean
 """
 
 CONFIG_SPEC = """
@@ -281,6 +283,8 @@ global_history = boolean
 [display]
 show_reasoning = boolean
 stream_output = boolean
+tts = boolean
+stt = boolean
 
 [stdin]
 max_text_bytes = integer
@@ -306,7 +310,6 @@ DEFAULT_CONFIG = """
     max_tokens = 32768
     context_limit = 200000
     context_shift_factor = 0.35
-    preserve_thinking = no
 
 # Add more model configurations as needed:
 # [[fast-model]]
@@ -378,6 +381,8 @@ DEFAULT_CONFIG = """
   show_reasoning = no
   stream_output = yes
   render_markdown = yes
+  tts = no
+  stt = no
 
 [stdin]
   # Truncation limits for piped data.

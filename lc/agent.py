@@ -69,7 +69,7 @@ class Agent:
     
     def _got_chunk(self, type, delta):
         if   type == "reasoning": self.session.control_plane.event_thinking(delta)
-        elif type == "content"  : self.session.control_plane.stream_chunk(delta)
+        elif type == "content"  : self.session.control_plane.event_stream_chunk(delta)
         elif type == "tool_call": self.session.control_plane.event_prepare_tool()
         elif type == "status":
             if delta == "request_sent": self.session.control_plane.event_connected()
@@ -81,7 +81,7 @@ class Agent:
             if self.session.control_plane.stream_response:
                 response = self.model.complete(messages=self.session.conversation, tools=tools if tools else None, chunk_callback=self._got_chunk)
                 # Finalize streaming to flush markdown buffers
-                self.session.control_plane.finalize_stream()
+                self.session.control_plane.event_finalize_stream()
             else:
                 response = self.model.complete(messages=self.session.conversation, tools=tools if tools else None, chunk_callback=None)
             return response
@@ -89,7 +89,7 @@ class Agent:
         except Exception as e:
             # Ensure stream is finalized even on error
             if self.session.control_plane.stream_response:
-                self.session.control_plane.finalize_stream()
+                self.session.control_plane.event_finalize_stream()
             raise e
     
     def _process_response(self, response: Dict[str, Any], checkpoint_callback: Callable = None) -> str:

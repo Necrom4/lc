@@ -44,6 +44,8 @@ class TTYRenderer:
         self.show_reasoning   = session.config.display.get("show_reasoning", True)   and self.mode == "tty"
         self.stream_response  = session.config.display.get("stream_output", False)   and self.mode == "tty"
         self._render_markdown = session.config.display.get("render_markdown", False) and self.mode == "tty" and render_markdown
+        self._tts             = session.config.display.get("tts", False)             and self.mode == "tty"
+        self._stt             = session.config.display.get("stt", False)             and self.mode == "tty"
         
         self._buffer = ""
         self._in_reasoning = False
@@ -99,20 +101,6 @@ class TTYRenderer:
             if not self._in_reasoning: self.start_reasoning()
             self.write(chunk, end="")
             self._last_streamed = "reasoning"
-
-    def stream_chunk(self, chunk: str) -> None:
-        if self._spinner_shown: self.clear_thinking()
-        self._guard_reasoning()
-        
-        if self._render_markdown and self._md_streamer: self._md_streamer.ingest(chunk)
-        else:                                           self.write(chunk, end="")
-        
-        self._last_streamed = "content"
-    
-    def finalize_stream(self) -> None:
-        if self._render_markdown and self._md_streamer:
-            self._md_streamer.finalize()
-            self._md_streamer.reset()
 
     ##############################
     # Event receivers from agent #
@@ -225,6 +213,15 @@ class TTYRenderer:
                 else:                   self.write(f"\r{self.SYSTEM_ICON} {self.THINKING_ICON} Thinking... {spinner} ", end="")
                 self._last_frame = time.time()
 
+    def event_stream_chunk(self, chunk: str) -> None:
+        if self._spinner_shown: self.clear_thinking()
+        self._guard_reasoning()
+        
+        if self._render_markdown and self._md_streamer: self._md_streamer.ingest(chunk)
+        else:                                           self.write(chunk, end="")
+        
+        self._last_streamed = "content"
+    
     def event_response(self, content: str, reasoning_content: Optional[str] = None) -> None:
         output_trail = self.output_trail
         if self._is_tty():
@@ -245,6 +242,15 @@ class TTYRenderer:
                 self._final = self._stdout_sanitize(content).rstrip()
                 self.write(self._final, end="\n")
 
+    def event_finalize_stream(self) -> None:
+        if self._render_markdown and self._md_streamer:
+            self._md_streamer.finalize()
+            self._md_streamer.reset()
+
+    ##################
+    # Output Helpers #
+    ##################
+
     def clear_thinking(self) -> None:
         if not self._is_tty():
             self._spinner_shown = False
@@ -257,12 +263,6 @@ class TTYRenderer:
     def format_markdown(self, text: str) -> str:
         if self._render_markdown and self._md_formatter: return self._md_formatter.format_block(text)
         return text
-
-    ANSI_PATTERN = re.compile(r'\x1b\[[0-9;]*m')
-
-    ##################
-    # Output Helpers #
-    ##################
 
     def _guard_reasoning(self):
         if self.show_reasoning and self._in_reasoning:
@@ -283,6 +283,7 @@ class TTYRenderer:
             self.write(self.CLEAR_LINE, end="\r")
             self._last_streamed = None
     
+    ANSI_PATTERN = re.compile(r'\x1b\[[0-9;]*m')
     def _stdout_sanitize(self, text: str) -> str:
         strip_ansi = False
         if strip_ansi: return self.ANSI_PATTERN.sub('', text)
