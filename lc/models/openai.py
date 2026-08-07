@@ -18,12 +18,24 @@ class OpenAIBackend(ModelBackend):
     
     def __init__(self, config: Dict[str, Any]):
         self.config = config
+
+        # Shared base parameters
         self.base_url = config.get("base_url", "http://localhost:1234/v1")
         self.model = config.get("model", "local-model")
         self.api_key = config.get("api_key", "")
         self.temperature = config.get("temperature", 0.7)
+
+        # LLM/completion parameters
         self.max_tokens = config.get("max_tokens", 32768)
         self.preserve_thinking = config.get("preserve_thinking", False)
+
+        # Audio parameters
+        self.speech_url = config.get("speech_url", "http://localhost:1234/v1")
+        self.speech_model = config.get("speech_model", "local-speech-model")
+        self.voice = config.get("voice", "default")
+        self.speed = config.get("speed", 1.0)
+        self.voice_response_format = config.get("voice_response_format", "mp3")
+        self.voice_language = config.get("voice_language", None)
     
     def complete(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None, chunk_callback: Optional[callable] = None) -> Dict[str, Any]:
         return self._complete(messages, tools, chunk_callback)
@@ -267,3 +279,13 @@ class OpenAIBackend(ModelBackend):
                                                        "completion_tokens": final_usage.get("completion_tokens", 0),
                                                        "total_tokens":      final_usage.get("total_tokens", 0) }
         return result
+
+    def synthesize_speech(self, text: str) -> Dict[str, Any]:
+        # TODO: Implement and return synthesized speech data
+        # or error result on failure
+        pass
+
+    def transcribe_speech(self, audio) -> Dict[str, Any]:
+        # TODO: Implement and return transcribed text from
+        # speech audio or error result on failure
+        pass

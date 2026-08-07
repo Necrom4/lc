@@ -127,6 +127,12 @@ class Config:
                 if not model_data.get("vision",            False): model_data["vision"]            = False
                 if not model_data.get("preserve_thinking", False): model_data["preserve_thinking"] = False
                 if not model_data.get("quirks",            False): model_data["quirks"]            = []
+                if not model_data.get("speech_url",       False): model_data["speech_url"]         = None
+                if not model_data.get("speech_model",     False): model_data["speech_model"]       = None
+                if not model_data.get("voice",            False): model_data["voice"]              = "default"
+                if not model_data.get("speed",            False): model_data["speed"]              = 1.0
+                if not model_data.get("voice_language",   False): model_data["voice_language"]     = "en"
+                if not model_data.get("voice_format",     False): model_data["voice_format"]       = "mp3"
                 if isinstance(model_data["quirks"], str): model_data["quirks"] = [model_data["quirks"]]
 
                 model_validation = model_data.validate(Validator())
@@ -250,6 +256,12 @@ max_tokens = integer
 context_limit = integer
 context_shift_factor = float
 quirks = list
+speech_url = string
+speech_model = string
+voice = string
+speed = float
+voice_format = string
+voice_language = string
 """
 
 CONFIG_SPEC = """
@@ -299,6 +311,7 @@ DEFAULT_CONFIG = """
   default = primary
 
   [[primary]]
+    # Base generation parameters
     backend = openai
     base_url = http://localhost:1234/v1
     model = local-model
@@ -310,6 +323,14 @@ DEFAULT_CONFIG = """
     max_tokens = 32768
     context_limit = 200000
     context_shift_factor = 0.35
+
+    # Optional voice parameters
+    speech_url = http://localhost:1234/v1
+    speech_model = voice-model
+    voice = default
+    speed = 1.0
+    voice_format = mp3
+    voice_language = en
 
 # Add more model configurations as needed:
 # [[fast-model]]

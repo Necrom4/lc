@@ -219,6 +219,8 @@ class TTYRenderer:
         
         if self._render_markdown and self._md_streamer: self._md_streamer.ingest(chunk)
         else:                                           self.write(chunk, end="")
+
+        if self._tts: self.speech_enqueue(chunk)
         
         self._last_streamed = "content"
     
@@ -236,6 +238,8 @@ class TTYRenderer:
                 
                 else: self.write(f"{content.rstrip().lstrip()}", end=output_trail)
 
+                if self._tts: self.speech_enqueue(content.rstrip().lstrip())
+
         # Pipe mode: Final, raw output only
         else:
             if content:
@@ -246,6 +250,67 @@ class TTYRenderer:
         if self._render_markdown and self._md_streamer:
             self._md_streamer.finalize()
             self._md_streamer.reset()
+
+        if self._tts: self.speech_finalize()
+
+    ###################
+    # Speech Handling #
+    ###################
+
+    SPEECH_MAX_INFLIGHT = 2
+    SPEECH_QUEUE_TRIGGER_CHARACTERS = 375
+    SPEECH_QUEUE_TRIGGER_SENTENCES  = 2
+    SPEECH_QUEUE_TRIGGER_PARAGRAPHS = 1
+    def speech_enqueue(self, chunk) -> None:
+        # TODO: Implement
+        # Receive an arbitrarily sized response chunk for
+        # enqueuing into the pending speech queue.
+        #
+        # Hand to pre-processing function to strip sections
+        # such as code & math blocks, tables, diagrams, and
+        # replace with a speech-appropriate placeholder such as
+        # "see this code" or "have a look at this table". Also
+        # naturalize inline math to STT-appropriate text, strip
+        # markdown headers, et cetera.
+        #
+        # Continously track the height of the speech queue
+        # in terms of both characters, sentences and paragraphs.
+        # If any of these thresholds are reached, we must
+        # dispatch to the TTS model, to ensure continous speech
+        # streaming with relatively low latency (the user should
+        # not have to wait for a complete response for the speech
+        # to start). We must of course pre-process and remove
+        # irrelevant content *before* counting - large code blocks
+        # and other "unspeakable" content should not count towards
+        # the trigger limits.
+        pass
+
+    def speech_preprocess(self, block) -> None:
+        # TODO: Implement
+        # All LLM output -> speech-naturalized text happens
+        # in this method.
+        pass
+
+    def speech_finalize(self) -> None:
+        # TODO: Implement
+        # Ensure finalization of queued speech chunks.
+        pass
+
+    def speech_dispatch(self, block) -> None:
+        # TODO: Implement
+        # After buffering, chunking and pre-processing, the
+        # queued speech fragments are finally dispatched to
+        # the speech generation model in this method. We keep
+        # track of in-flight requests, and hold on dispatching
+        # more until currently in-flight < SPEECH_MAX_INFLIGHT.
+        # Once generated audio fragments are returned, we
+        # enqueue playback to a FIFO playback queue. For now,
+        # we can simply shell out to `aplay`, with a native
+        # player backend being added later. We should use a
+        # TemporaryDirectory to store intermediate/queued audio
+        # fragments, so that they are cleaned up on exit, but
+        # cached while the session is active.
+        pass
 
     ##################
     # Output Helpers #
