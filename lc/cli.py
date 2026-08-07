@@ -14,6 +14,7 @@ from importlib import resources as importlib_resources
 
 from lc.session import Session
 from lc.config import Config
+from lc.planes import TTYRenderer
 
 
 def create_argument_parser() -> argparse.ArgumentParser:
@@ -768,8 +769,10 @@ def main() -> int:
             return 1
         
         session = Session.create_or_resume(config=config, resume=args.resume or bool(args.session_id), session_id=args.session_id,
-                                           session_name=args.name, rebuild_system_prompt=args.rebuild, disable_markdown=args.no_markdown,
-                                           model_override=args.model)
+                                           session_name=args.name, rebuild_system_prompt=args.rebuild, model_override=args.model)
+        
+        session.control_plane = TTYRenderer(session=session, render_markdown=not args.no_markdown)
+
         if command:
             result = session.execute(command, gate_level=args.gate, stdin_context=stdin_context)
             
