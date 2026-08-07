@@ -231,14 +231,16 @@ class TTYRenderer:
             
             if content and not self.stream_response:
                 self.clear_thinking()
+
+                if self._tts:
+                    self.speech_enqueue(content.rstrip().lstrip())
+                    self.speech_finalize()
                 
                 if self._render_markdown and self._md_formatter:
                     formatted = self._md_formatter.format_block(content).rstrip().lstrip()
                     self.write(f"{formatted}", end=output_trail)
                 
                 else: self.write(f"{content.rstrip().lstrip()}", end=output_trail)
-
-                if self._tts: self.speech_enqueue(content.rstrip().lstrip())
 
         # Pipe mode: Final, raw output only
         else:
