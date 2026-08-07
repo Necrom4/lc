@@ -35,10 +35,10 @@ class TTYRenderer:
 
     FRAME_INTERVAL = 0.025
 
-    def __init__(self, session, stream=None, show_reasoning: bool = True, stream_response: bool = False, 
-                 render_markdown: bool = True, output_trail: str = "\n"):
+    def __init__(self, session, stream=None, show_reasoning: bool = True, stream_response: bool = False, render_markdown: bool = True):
 
         self.stream = stream or sys.stdout
+        self.session = session
         self.mode = "tty" if sys.stdout.isatty() else "pipe"
         self.can_prompt = sys.stdin.isatty() and sys.stdout.isatty()
         self.show_reasoning   = session.config.display.get("show_reasoning", True)   and self.mode == "tty"
@@ -56,7 +56,7 @@ class TTYRenderer:
         self._md_formatter: Optional[MarkdownFormatter] = None
         self._md_streamer: Optional[StreamingMarkdownRenderer] = None
 
-        self.output_trail = output_trail
+        self.output_trail = "" if self.session._is_interactive else "\n"
         
         if self._render_markdown:
             self._md_formatter = MarkdownFormatter()

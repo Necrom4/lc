@@ -518,8 +518,6 @@ class Session:
                 agent = Agent(session=self, model_backend=model_backend, toolkits=toolkits,
                               gate_level=gate_level, disable_markdown=self._disable_markdown)
 
-                if self._is_interactive: agent.renderer.output_trail = ""
-
                 output = agent.run_turn(command, checkpoint_callback=self.save)
 
                 self.turn_count += 1

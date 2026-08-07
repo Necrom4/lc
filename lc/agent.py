@@ -22,7 +22,7 @@ class Agent:
         self.model            = model_backend
         self.toolkits         = toolkits
         self.gate_level       = gate_level
-        self.renderer         = TTYRenderer(session=session, render_markdown=not disable_markdown)
+        self.control_plane    = TTYRenderer(session=session, render_markdown=not disable_markdown)
         self.quirks           = get_quirk_registry(session.config)
         self.enabled_quirks   = model_backend.config.get("quirks", [])
     
@@ -72,28 +72,28 @@ class Agent:
         return tools
     
     def _got_chunk(self, type, delta):
-        if   type == "reasoning": self.renderer.event_thinking(delta)
-        elif type == "content"  : self.renderer.stream_chunk(delta)
-        elif type == "tool_call": self.renderer.event_prepare_tool()
+        if   type == "reasoning": self.control_plane.event_thinking(delta)
+        elif type == "content"  : self.control_plane.stream_chunk(delta)
+        elif type == "tool_call": self.control_plane.event_prepare_tool()
         elif type == "status":
-            if delta == "request_sent": self.renderer.event_connected()
+            if delta == "request_sent": self.control_plane.event_connected()
 
     def _call_model(self, tools: List[Dict[str, Any]]) -> Dict[str, Any]:
-        self.renderer.event_connecting()
+        self.control_plane.event_connecting()
         
         try:
-            if self.renderer.stream_response:
+            if self.control_plane.stream_response:
                 response = self.model.complete(messages=self.session.conversation, tools=tools if tools else None, chunk_callback=self._got_chunk)
                 # Finalize streaming to flush markdown buffers
-                self.renderer.finalize_stream()
+                self.control_plane.finalize_stream()
             else:
                 response = self.model.complete(messages=self.session.conversation, tools=tools if tools else None, chunk_callback=None)
             return response
 
         except Exception as e:
             # Ensure stream is finalized even on error
-            if self.renderer.stream_response:
-                self.renderer.finalize_stream()
+            if self.control_plane.stream_response:
+                self.control_plane.finalize_stream()
             raise e
     
     def _process_response(self, response: Dict[str, Any], checkpoint_callback: Callable = None) -> str:
@@ -114,7 +114,7 @@ class Agent:
             assistant_msg = { "role": "assistant", "content": content, "tool_calls": tool_calls }
             if reasoning_content: assistant_msg["reasoning_content"] = reasoning_content
             self.session.conversation.append(assistant_msg)
-            self.renderer.event_response(content, reasoning_content)
+            self.control_plane.event_response(content, reasoning_content)
 
             for tool_call in tool_calls:
                 if checkpoint_callback: checkpoint_callback()
@@ -138,7 +138,7 @@ class Agent:
         # No tool calls - just content response
         content = message.get("content", "")
         reasoning_content = message.get("reasoning_content")
-        self.renderer.event_response(content, reasoning_content)
+        self.control_plane.event_response(content, reasoning_content)
         
         assistant_msg = { "role": "assistant", "content": content }
         if reasoning_content: assistant_msg["reasoning_content"] = reasoning_content
@@ -161,11 +161,11 @@ class Agent:
             except json.JSONDecodeError: arguments = {}
         else: arguments = {}
 
-        self.renderer.event_tool_call(tool_name, arguments)
+        self.control_plane.event_tool_call(tool_name, arguments)
 
         if tool_name == "skills.load_skill": 
             result = self._load_skill(arguments.get("name", ""))
-            self.renderer.event_tool_result(result)
+            self.control_plane.event_tool_result(result)
             return result, "text"
 
         if "." in tool_name: toolkit_name, method_name = tool_name.rsplit(".", 1)
@@ -174,7 +174,7 @@ class Agent:
         if toolkit_name not in self.BUILTIN_TOOLKIT_PREFIXES and toolkit_name not in self.toolkits:
             if not self._is_skill_tool_allowed(toolkit_name):
                 error_msg = f"Error: Skill '{toolkit_name}' documentation not loaded. Call skills.load_skill with name='{toolkit_name}' first."
-                self.renderer.event_tool_result(error_msg)
+                self.control_plane.event_tool_result(error_msg)
                 return error_msg, "text"
 
         toolkit = None
@@ -189,7 +189,7 @@ class Agent:
         schema = toolkit._schemas.get(method_name, {})
         cast_error = self._cast_arguments(arguments, schema, tool_name)
         if cast_error:
-            self.renderer.event_tool_result(cast_error)
+            self.control_plane.event_tool_result(cast_error)
             return cast_error, "text"
         
         toolkit._lc_context = Context(session=self.session, config=self.session.config)
@@ -199,11 +199,11 @@ class Agent:
         if self.gate_level is not None and tool_gate >= self.gate_level:
             if not self._confirm_gate(tool_name, tool_gate, arguments):
                 denied_msg = f"Tool execution denied by user at gate level {self.gate_level} (tool requires level {tool_gate})"
-                self.renderer.event_tool_result(denied_msg)
+                self.control_plane.event_tool_result(denied_msg)
                 return denied_msg, "text"
         
         result = toolkit.dispatch(tool_name=method_name, arguments=arguments, gate_level=self.gate_level)
-        self.renderer.event_tool_result(result, modality)
+        self.control_plane.event_tool_result(result, modality)
         
         return result, modality
     
@@ -277,8 +277,8 @@ class Agent:
         return None
     
     def _confirm_gate(self, tool_name: str, tool_gate: int, arguments: Dict[str, Any]) -> bool:
-        if not self.renderer: return False
-        else: return self.renderer.event_gate_request(tool_name, tool_gate, arguments)
+        if not self.control_plane: return False
+        else: return self.control_plane.event_gate_request(tool_name, tool_gate, arguments)
     
     def _is_skill_tool_allowed(self, skill_name: str) -> bool:
         if skill_name in self.session.loaded_skills: return True
