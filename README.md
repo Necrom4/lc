@@ -126,6 +126,7 @@ Edit `~/.lc/config` to specify your model backend:
     base_url = http://localhost:1234/v1
     model = local-model
     sysprompt = system.jinja
+    preserve_thinking = yes
     vision = yes
     temperature = 0.7
     max_tokens = 32768
@@ -456,7 +457,7 @@ Recording uses LXST's `FileRecorder`, so you'll need LXST installed (`pip instal
 - If LXST is missing, STT degrades "gracefully" into a silent no-op. No errors, no drama, just quiet disappointment and shattered dreams.
 - Both features work entirely offline - if your inference setup does. Your voice never leaves your hardware unless you explicitly route it elsewhere.
 
-You can now hold an actual conversation with your terminal. It remains to be seen whether this is progress or just the terminal stages of a disease we all caught around 1984, but either way, it works.
+You can now hold an actual conversation with your terminal. It remains to be seen whether this is progress or just the terminal stages of a disease we all caught around 1984. Either way, it works.
 
 ## Safety
 
