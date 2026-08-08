@@ -614,18 +614,15 @@ class Session:
                 print(TTYRenderer.RESET, end="")
                 user_input = editor.read("lc> ").strip()
 
-                if not user_input:
-                    print()
-                    break
-                else: print()
+                if not user_input: print(); break
+                else:              print()
                 
-                if user_input.lower() in ("exit", "quit"):
-                    print()
-                    break
-                
-                result = self.execute(user_input, gate_level=gate_level)
-                if result.error: print(f"\nError: {result.error}", file=sys.stderr)
-                else: print(f"\n")
+                if   user_input.lower() in ("exit", "quit"): print(); break
+                elif user_input.startswith("/"): self.control_plane.handle_command(user_input[1:])
+                else:
+                    result = self.execute(user_input, gate_level=gate_level)
+                    if result.error: print(f"\nError: {result.error}", file=sys.stderr)
+                    else: print(f"\n")
                 
             except KeyboardInterrupt: print("\nUse 'exit' to quit.")
             except EOFError:

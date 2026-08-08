@@ -298,6 +298,7 @@ VARIOUS_PHONETICS = {
     " Eg.": " for example",
     " e.g.": " for example",
     " E.g.": " for example",
+    "e.g., ": "for example, ",
     " i.e.": " that is",
     " I.e.": " that is",
     " vs ": " versus ",
@@ -305,7 +306,9 @@ VARIOUS_PHONETICS = {
     "Fig. ": "figure ",
     " et al.": " and others",
     " Et al.": " and others",
-    " ./": " "
+    " ./": " ",
+    " tbsp ": " tablespoon ",
+    " tsp ": " teaspoon "
 }
 
 ACRONYM_PHONETICS = {

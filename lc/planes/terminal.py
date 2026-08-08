@@ -53,30 +53,7 @@ class TTYRenderer:
         self._tts             = session.config.display.get("tts", False)             and self.mode == "tty"
         self._stt             = session.config.display.get("stt", False)             and self.mode == "tty"
 
-        # Validate TTS model configuration
-        if self._tts:
-            model_cfg = self.session.config.model
-            speech_url = model_cfg.get("speech_url")
-            speech_model = model_cfg.get("speech_model")
-            if not speech_url or not speech_model:
-                RNS.log("TTS enabled but speech_url or speech_model not configured, disabling TTS", RNS.LOG_WARNING)
-                self._tts = False
-
-        if self._tts:
-            self._speech_buffer = ""
-            self._speech_backend_warmed = False
-            self._speech_queue = queue.Queue()
-            self._speech_audio_queue = queue.Queue()
-            self._speech_dispatch_lock = threading.Lock()
-            self._speech_tempdir = tempfile.TemporaryDirectory(prefix="lc_speech_")
-            self._speech_backend = None
-            self._speech_seq = 0
-            self._speech_synth_active = threading.Event()
-            self._speech_preprocessor = StreamingSpeechPreprocessor()
-            self._speech_synth_thread = threading.Thread(target=self._speech_synth_loop, daemon=True)
-            self._speech_play_thread = threading.Thread(target=self._speech_play_loop, daemon=True)
-            self._speech_synth_thread.start()
-            self._speech_play_thread.start()
+        if self._tts: self._init_speech()
 
         self._buffer = ""
         self._in_reasoning = False
@@ -132,6 +109,20 @@ class TTYRenderer:
             if not self._in_reasoning: self.start_reasoning()
             self.write(chunk, end="")
             self._last_streamed = "reasoning"
+
+    ####################
+    # Command Handling #
+    ####################
+
+    def handle_command(self, command: str):
+        RNS.log(f"Got command: {command}")
+        if command.lower().startswith("speech on"):
+            self.enable_speech()
+            if self._tts: print("Speech enabled")
+
+        elif command.lower().startswith("speech off"):
+            self.disable_speech()
+            if not self._tts: print("Speech disabled")
 
     ##############################
     # Event receivers from agent #
@@ -300,6 +291,52 @@ class TTYRenderer:
         'oct', 'nov', 'dec', 'st', 'nd', 'rd', 'th', 'vol', 'vols',
         'pp', 'et', 'al'
     }
+
+    @property
+    def speech_enabled(self) -> bool:
+        return self._tts
+
+    def disable_speech(self) -> None:
+        self._tts = False
+    
+    def enable_speech(self) -> None:
+        if not self._tts: self._init_speech()
+
+    def _validate_speech_config(self) -> None:
+        if self._tts:
+            model_cfg = self.session.config.model
+            speech_url = model_cfg.get("speech_url")
+            speech_model = model_cfg.get("speech_model")
+            if not speech_url or not speech_model:
+                RNS.log("TTS enabled but speech_url or speech_model not configured, disabling TTS", RNS.LOG_WARNING)
+                print("TTS enabled but speech_url or speech_model not configured, disabling TTS\n")
+                self._tts = False
+
+        if self._tts:
+            if self.session.config.display.get("player_backend", "lxst") == "lxst":
+                try: import LXST
+                except Exception as e:
+                    RNS.log("TTS enabled but the LXST module is not installed, disabling TTS", RNS.LOG_WARNING)
+                    print("TTS enabled but the LXST module is not installed, disabling TTS\nYou can install LXST with: pip install lxst\n")
+
+    def _init_speech(self) -> None:
+        self._tts = True
+        self._validate_speech_config()
+        if self._tts:
+            self._speech_buffer = ""
+            self._speech_backend_warmed = False
+            self._speech_queue = queue.Queue()
+            self._speech_audio_queue = queue.Queue()
+            self._speech_dispatch_lock = threading.Lock()
+            self._speech_tempdir = tempfile.TemporaryDirectory(prefix="lc_speech_")
+            self._speech_backend = None
+            self._speech_seq = 0
+            self._speech_synth_active = threading.Event()
+            self._speech_preprocessor = StreamingSpeechPreprocessor()
+            self._speech_synth_thread = threading.Thread(target=self._speech_synth_loop, daemon=True)
+            self._speech_play_thread = threading.Thread(target=self._speech_play_loop, daemon=True)
+            self._speech_synth_thread.start()
+            self._speech_play_thread.start()
 
     def speech_enqueue(self, chunk: str) -> None:
         if not self._tts: return
@@ -526,7 +563,7 @@ class TTYRenderer:
         return self._speech_backend
 
     def _speech_synth_loop(self) -> None:
-        while True:
+        while self._tts:
             block = self._speech_queue.get()
             self._speech_synth_active.set()
             try: self.speech_dispatch(block)
@@ -534,7 +571,7 @@ class TTYRenderer:
             self._speech_synth_active.clear()
 
     def _speech_play_loop(self) -> None:
-        while True:
+        while self._tts:
             path = self._speech_audio_queue.get()
             try: self._play_audio(path)
             except Exception as e: RNS.log(f"Audio playback error: {e}", RNS.LOG_ERROR)
@@ -553,7 +590,10 @@ class TTYRenderer:
             try:
                 player = FilePlayer(path)
                 player.release_on_finish = True; player.start()
-                while player.running: time.sleep(0.1)
+                while player.running:
+                    time.sleep(0.1)
+                    if not self._tts: player.stop()
+
             except Exception as e: RNS.log(f"LXST playback failed: {e}", RNS.LOG_ERROR)
 
         elif backend == "mplayer":
