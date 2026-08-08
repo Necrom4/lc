@@ -628,5 +628,7 @@ class Session:
             except EOFError:
                 print()
                 break
+
+        self.control_plane.cleanup()
         
         return 0

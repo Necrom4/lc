@@ -62,6 +62,7 @@ class TTYRenderer:
         self._last_streamed = None
         self._last_frame = 0
         self._final = ""
+        self._audio_playing = False
 
         self._md_formatter: Optional[MarkdownFormatter] = None
         self._md_streamer: Optional[StreamingMarkdownRenderer] = None
@@ -109,6 +110,12 @@ class TTYRenderer:
             if not self._in_reasoning: self.start_reasoning()
             self.write(chunk, end="")
             self._last_streamed = "reasoning"
+
+    def cleanup(self) -> None:
+        if self._tts:
+            defer = True if self._audio_playing else False
+            self._tts = False
+            if defer: time.sleep(1.0)
 
     ####################
     # Command Handling #
@@ -588,6 +595,7 @@ class TTYRenderer:
                 RNS.log(f"You can install it with \"pip install lxst\"", RNS.LOG_ERROR)
 
             try:
+                self._audio_playing = True
                 player = FilePlayer(path)
                 player.release_on_finish = True; player.start()
                 while player.running:
@@ -595,13 +603,16 @@ class TTYRenderer:
                     if not self._tts: player.stop()
 
             except Exception as e: RNS.log(f"LXST playback failed: {e}", RNS.LOG_ERROR)
+            finally: self._audio_playing = False
 
         elif backend == "mplayer":
             try:
+                self._audio_playing = True
                 subprocess.run(["mplayer", "-quiet", "-nolirc", "-really-quiet", path],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             except (subprocess.CalledProcessError, FileNotFoundError) as e:
                 RNS.log(f"mplayer playback failed: {e}", RNS.LOG_ERROR)
+            finally: self._audio_playing = False
 
         else: RNS.log(f"Unknown audio backend \"{backend}\", cannot play audio", RNS.LOG_ERROR)
 
