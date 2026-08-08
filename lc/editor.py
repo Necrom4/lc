@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import RNS
 import os
 import sys
 import termios
@@ -71,6 +72,7 @@ class InlineEditor:
         self._wrapped_view: list[tuple[int, int, str]] = []
 
         self._orig_termios: Optional[list] = None
+        self._init_termios: Optional[list] = None
         self._term_width: int = 80
         self._term_height: int = 24
 
@@ -132,11 +134,17 @@ class InlineEditor:
         finally: self._disable_raw_mode()
 
     def _enable_raw_mode(self):
+        RNS.log(f"Enabling raw mode", RNS.LOG_DEBUG) # TODO: Remove
         fd = sys.stdin.fileno()
         self._orig_termios = termios.tcgetattr(fd)
+        if not self._init_termios: self._init_termios = self._orig_termios
         tty.setraw(fd, termios.TCSANOW)
 
     def _disable_raw_mode(self):
+        RNS.log(f"Disable raw mode", RNS.LOG_DEBUG) # TODO: Remove
+        if self._orig_termios: RNS.log(f"Had original termios", RNS.LOG_DEBUG) # TODO: Remove
+        else:  RNS.log(f"No original termios", RNS.LOG_DEBUG) # TODO: Remove
+        if not self._orig_termios: self._orig_termios = self._init_termios
         if self._orig_termios:
             fd = sys.stdin.fileno()
             termios.tcsetattr(fd, termios.TCSADRAIN, self._orig_termios)

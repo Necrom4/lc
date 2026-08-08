@@ -1,0 +1,25 @@
+import os
+import sys
+from lc.planes import TTYRenderer
+from lc.rendering.speech import StreamingSpeechPreprocessor
+
+if len(sys.argv) < 2:
+    exit(1)
+if not os.path.isfile(os.path.expanduser(sys.argv[1])):
+    exit(2)
+
+t = TTYRenderer
+pre = StreamingSpeechPreprocessor()
+
+with open(os.path.expanduser(sys.argv[1]), "r") as f:
+    d = f.read()
+
+clean = pre.feed(d)
+final = pre.finalize()
+if final:
+    clean = (clean + "\n\n" + final) if clean else final
+
+blocks = t._split_speech_into_blocks(clean, t.SPEECH_BLOCK_MAX_CHARS)
+for b in blocks:
+    print("--- BLOCK ---")
+    print(b)

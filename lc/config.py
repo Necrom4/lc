@@ -76,6 +76,7 @@ class Config:
             if not "render_markdown" in data.get("display", {}): data["display"]["render_markdown"] = True
             if not "tts"             in data.get("display", {}): data["display"]["tts"]             = False
             if not "stt"             in data.get("display", {}): data["display"]["stt"]             = False
+            if not "player_backend"  in data.get("display", {}): data["display"]["player_backend"]  = "lxst"
 
             if not data["stdin"].get("max_text_bytes", {}):   data["stdin"]["max_text_bytes"]   = 16384
             if not data["stdin"].get("max_binary_bytes", {}): data["stdin"]["max_binary_bytes"] = 512
@@ -132,7 +133,7 @@ class Config:
                 if not model_data.get("voice",            False): model_data["voice"]              = "default"
                 if not model_data.get("speed",            False): model_data["speed"]              = 1.0
                 if not model_data.get("voice_language",   False): model_data["voice_language"]     = "en"
-                if not model_data.get("voice_format",     False): model_data["voice_format"]       = "mp3"
+                if not model_data.get("voice_format",     False): model_data["voice_format"]       = "opus"
                 if isinstance(model_data["quirks"], str): model_data["quirks"] = [model_data["quirks"]]
 
                 model_validation = model_data.validate(Validator())
@@ -329,7 +330,7 @@ DEFAULT_CONFIG = """
     speech_model = voice-model
     voice = default
     speed = 1.0
-    voice_format = mp3
+    voice_format = opus
     voice_language = en
 
 # Add more model configurations as needed:
@@ -404,6 +405,10 @@ DEFAULT_CONFIG = """
   render_markdown = yes
   tts = no
   stt = no
+
+  # You can use "lxst" or "mplayer" as the
+  # audio playback engine.
+  player_backend = lxst
 
 [stdin]
   # Truncation limits for piped data.

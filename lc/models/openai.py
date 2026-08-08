@@ -34,7 +34,7 @@ class OpenAIBackend(ModelBackend):
         self.speech_model = config.get("speech_model", "local-speech-model")
         self.voice = config.get("voice", "default")
         self.speed = config.get("speed", 1.0)
-        self.voice_response_format = config.get("voice_response_format", "mp3")
+        self.voice_response_format = config.get("voice_response_format", "opus")
         self.voice_language = config.get("voice_language", None)
     
     def complete(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None, chunk_callback: Optional[callable] = None) -> Dict[str, Any]:
@@ -315,8 +315,7 @@ class OpenAIBackend(ModelBackend):
         while attempts_left:
             attempts_left -= 1
             try:
-                # RNS.log("Sending speech synthesis request", RNS.LOG_DEBUG)
-                RNS.log(f"Sending speech synthesis request for:\n{text}", RNS.LOG_DEBUG)
+                RNS.log("Sending speech synthesis request", RNS.LOG_DEBUG)
 
                 old_timeout = socket.getdefaulttimeout()
                 socket.setdefaulttimeout(self.CONNECT_TIMEOUT)

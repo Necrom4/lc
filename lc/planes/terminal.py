@@ -511,7 +511,7 @@ class TTYRenderer:
                 if result.get("success"):
                     if warmup: RNS.log(f"Warming up speech synthesis backend...", RNS.LOG_DEBUG)
                     else:
-                        fmt = result.get("format", "mp3")
+                        fmt = result.get("format", "opus")
                         seq = self._speech_seq
                         self._speech_seq += 1
                         path = os.path.join(self._speech_tempdir.name, f"{seq}.{fmt}")
@@ -543,11 +543,27 @@ class TTYRenderer:
                 except Exception as e: RNS.log(f"Could not remove temporary audio file at {path}: {e}", RNS.LOG_ERROR)
 
     def _play_audio(self, path: str) -> None:
-        try:
-            subprocess.run(["mplayer", "-quiet", "-nolirc", "-really-quiet", path],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        except (subprocess.CalledProcessError, FileNotFoundError) as e:
-            RNS.log(f"mplayer playback failed: {e}", RNS.LOG_ERROR)
+        backend = self.session.config.display.get("player_backend", "lxst")
+        if backend == "lxst":
+            try: from LXST.Primitives.Players import FilePlayer
+            except Exception as e:
+                RNS.log(f"Could not load LXST module for audio playback: {e}", RNS.LOG_ERROR)
+                RNS.log(f"You can install it with \"pip install lxst\"", RNS.LOG_ERROR)
+
+            try:
+                player = FilePlayer(path)
+                player.release_on_finish = True; player.start()
+                while player.running: time.sleep(0.1)
+            except Exception as e: RNS.log(f"LXST playback failed: {e}", RNS.LOG_ERROR)
+
+        elif backend == "mplayer":
+            try:
+                subprocess.run(["mplayer", "-quiet", "-nolirc", "-really-quiet", path],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            except (subprocess.CalledProcessError, FileNotFoundError) as e:
+                RNS.log(f"mplayer playback failed: {e}", RNS.LOG_ERROR)
+
+        else: RNS.log(f"Unknown audio backend \"{backend}\", cannot play audio", RNS.LOG_ERROR)
 
     ##################
     # Output Helpers #
