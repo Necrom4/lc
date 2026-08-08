@@ -266,6 +266,9 @@ voice = string
 speed = float
 voice_format = string
 voice_language = string
+transcription_url = string
+transcription_model = string
+transcription_language = string
 """
 
 CONFIG_SPEC = """
