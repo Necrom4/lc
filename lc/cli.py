@@ -41,6 +41,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--readme", action="store_true", help="Display the readme")
     parser.add_argument("--guide", action="store_true", help="Display the guide")
     parser.add_argument("--examples", action="store_true", help="Display path to example skills and tools code")
+    parser.add_argument("--changelog", action="store_true", help="Display the changelog for lc")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose output")
     parser.add_argument("--version", action="version", version=f"%(prog)s {Session.get_version()}")
     
@@ -714,7 +715,7 @@ def main() -> int:
             args.guide = True
             args.examples = True
 
-        if args.readme or args.guide:
+        if args.readme or args.guide or args.changelog:
             from .rendering.markdown import MarkdownFormatter
             md_formatter = MarkdownFormatter()
 
@@ -722,12 +723,14 @@ def main() -> int:
             with open(data_path("README.md"), "rb") as fh: print(md_formatter.format_block(fh.read().decode("utf-8")).rstrip().lstrip())
         if args.guide:
             with open(data_path("GUIDE.md"), "rb") as fh: print(md_formatter.format_block(fh.read().decode("utf-8")).rstrip().lstrip())
+        if args.changelog:
+            with open(data_path("CHRONICLES.md"), "rb") as fh: print(md_formatter.format_block(fh.read().decode("utf-8")).rstrip().lstrip())
         
         if args.examples:
             examples_path = data_path("examples")
             print(f"Example code for skills and toolkits can be found at:\n{examples_path}")
 
-        if args.readme or args.guide or args.examples: return 0
+        if args.readme or args.guide or args.examples or args.changelog: return 0
 
     except Exception as e:
         print("Error while loading documentation")
