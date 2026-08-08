@@ -123,17 +123,20 @@ class Config:
             configured_models = data.get("models", {})
             for model in [m for m in configured_models if not m in models_args]:
                 model_data = ConfigObj(configured_models[model], configspec=model_spec, write_empty_values=True)
-                if not model_data.get("sysprompt",         False): model_data["sysprompt"]         = "system.jinja"
-                if not model_data.get("api_key",           False): model_data["api_key"]           = ""
-                if not model_data.get("vision",            False): model_data["vision"]            = False
-                if not model_data.get("preserve_thinking", False): model_data["preserve_thinking"] = False
-                if not model_data.get("quirks",            False): model_data["quirks"]            = []
-                if not model_data.get("speech_url",       False): model_data["speech_url"]         = None
-                if not model_data.get("speech_model",     False): model_data["speech_model"]       = None
-                if not model_data.get("voice",            False): model_data["voice"]              = "default"
-                if not model_data.get("speed",            False): model_data["speed"]              = 1.0
-                if not model_data.get("voice_language",   False): model_data["voice_language"]     = "en"
-                if not model_data.get("voice_format",     False): model_data["voice_format"]       = "opus"
+                if not model_data.get("sysprompt",              False): model_data["sysprompt"]              = "system.jinja"
+                if not model_data.get("api_key",                False): model_data["api_key"]                = ""
+                if not model_data.get("vision",                 False): model_data["vision"]                 = False
+                if not model_data.get("preserve_thinking",      False): model_data["preserve_thinking"]      = False
+                if not model_data.get("quirks",                 False): model_data["quirks"]                 = []
+                if not model_data.get("speech_url",             False): model_data["speech_url"]             = None
+                if not model_data.get("speech_model",           False): model_data["speech_model"]           = None
+                if not model_data.get("voice",                  False): model_data["voice"]                  = "default"
+                if not model_data.get("speed",                  False): model_data["speed"]                  = 1.0
+                if not model_data.get("voice_language",         False): model_data["voice_language"]         = "en"
+                if not model_data.get("voice_format",           False): model_data["voice_format"]           = "opus"
+                if not model_data.get("transcription_url",      False): model_data["transcription_url"]      = None
+                if not model_data.get("transcription_model",    False): model_data["transcription_model"]    = None
+                if not model_data.get("transcription_language", False): model_data["transcription_language"] = "en"
                 if isinstance(model_data["quirks"], str): model_data["quirks"] = [model_data["quirks"]]
 
                 model_validation = model_data.validate(Validator())
@@ -332,6 +335,11 @@ DEFAULT_CONFIG = """
     speed = 1.0
     voice_format = opus
     voice_language = en
+
+    # Optional transcription parameters
+    transcription_url = http://localhost:1234/v1
+    transcription_model = transcription-model
+    transcription_language = en
 
 # Add more model configurations as needed:
 # [[fast-model]]

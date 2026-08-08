@@ -300,6 +300,10 @@ class TTYRenderer:
     }
 
     @property
+    def transcription_enabled(self) -> bool:
+        return self._stt
+
+    @property
     def speech_enabled(self) -> bool:
         return self._tts
 

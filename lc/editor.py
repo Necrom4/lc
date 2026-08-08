@@ -54,7 +54,7 @@ class InlineEditor:
 
     HISTORY_LIMIT = 1000
 
-    def __init__(self, history_file: Optional[Path] = None):
+    def __init__(self, history_file: Optional[Path] = None, transcription_config: Optional[Any] = None):
         self.history_file = history_file
         self.history: list[str] = []
         self.history_index: int = 0

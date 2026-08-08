@@ -610,7 +610,10 @@ class Session:
         
         while True:
             try:
-                editor = InlineEditor(history_file=history_path)
+                if self.control_plane.transcription_enabled: transcription_config = self.config.model
+                else:                                        transcription_config = None
+
+                editor = InlineEditor(history_file=history_path, transcription_config=transcription_config)
                 print(TTYRenderer.RESET, end="")
                 user_input = editor.read("lc> ").strip()
 
