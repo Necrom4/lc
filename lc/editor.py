@@ -5,12 +5,15 @@ from __future__ import annotations
 import RNS
 import os
 import sys
+import time
+import select
 import termios
 import tty
 import shutil
+import tempfile
 from enum import Enum, auto
 from pathlib import Path
-from typing import Optional, Callable
+from typing import Optional, Callable, Any, Dict
 
 
 class KeyType(Enum):
@@ -37,6 +40,7 @@ class KeyType(Enum):
     YANK            = auto()  # Ctrl+Y     - yank from kill ring
     TRANSPOSE       = auto()  # Ctrl+T     - transpose characters
     REFRESH         = auto()  # Ctrl+L     - clear and redraw screen
+    RECORD_TOGGLE   = auto()  # Ctrl+R / Ctrl+Space
     UNKNOWN         = auto()
 
 
@@ -54,7 +58,7 @@ class InlineEditor:
 
     HISTORY_LIMIT = 1000
 
-    def __init__(self, history_file: Optional[Path] = None, transcription_config: Optional[Any] = None):
+    def __init__(self, history_file: Optional[Path] = None, transcription_config: Optional[Any] = None, transcribe_callback: Optional[Callable[[str], Dict[str, Any]]] = None):
         self.history_file = history_file
         self.history: list[str] = []
         self.history_index: int = 0
@@ -80,6 +84,22 @@ class InlineEditor:
         self._kill_ring: list[str] = []
         self._kill_index: int = -1
 
+        # STT state
+        self._stt_available = False
+        self._transcribe_callback = transcribe_callback
+        self._listening = False
+        self._transcribing = False
+        self._listen_start_time = 0.0
+        self._stt_recorder = None
+        self._stt_tempdir = None
+        self._stt_audio_path = None
+
+        if transcription_config and transcribe_callback:
+            try:
+                from LXST.Primitives.Recorders import FileRecorder
+                self._stt_available = True
+            except Exception: pass
+
         if self.history_file: self._load_history()
 
     def read(self, prompt: str = "") -> str:
@@ -100,7 +120,25 @@ class InlineEditor:
         try:
             self._render()
             while True:
-                key = self._read_key()
+                if self._listening:
+                    key = self._read_key_listening(0.5)
+                    if key is None:
+                        self._render()
+                        continue
+                else: key = self._read_key()
+
+                if key.type == KeyType.RECORD_TOGGLE:
+                    if not self._listening:
+                        if self._stt_available: self._start_listening()
+                    else:
+                        self._stop_listening()
+                        result = self._do_transcription()
+                        if result.get("success"):
+                            text = result.get("text", "")
+                            for char in text: self._insert_char(char)
+                        else: self._show_stt_error(result.get("error", "Transcription failed"))
+                    self._render()
+                    continue
 
                 if key.type == KeyType.SUBMIT:
                     result = "\n".join(self.buffer)
@@ -122,6 +160,9 @@ class InlineEditor:
                     return result
 
                 elif key.type == KeyType.INTERRUPT:
+                    if self._listening:
+                        self._stop_listening()
+                        self._cleanup_stt()
                     sys.stdout.write("\n")
                     sys.stdout.flush()
                     return ""
@@ -277,7 +318,21 @@ class InlineEditor:
         if ord(c) == 25: return Key(KeyType.YANK)                          # Ctrl+Y
         if ord(c) == 20: return Key(KeyType.TRANSPOSE)                     # Ctrl+T
         if ord(c) == 12: return Key(KeyType.REFRESH)                       # Ctrl+L
+        if ord(c) == 18: return Key(KeyType.RECORD_TOGGLE)                 # Ctrl+R
+        if ord(c) == 0:  return Key(KeyType.RECORD_TOGGLE)                 # Ctrl+Space
         return Key.from_char(c) # Regular characters
+
+    def _read_key_listening(self, timeout: float) -> Optional[Key]:
+        ready, _, _ = select.select([sys.stdin], [], [], timeout)
+        if not ready:
+            return None
+        c = sys.stdin.read(1)
+        if not c:
+            return None
+        if ord(c) == 18: return Key(KeyType.RECORD_TOGGLE)  # Ctrl+R
+        if ord(c) == 0:  return Key(KeyType.RECORD_TOGGLE)  # Ctrl+Space
+        if ord(c) == 3:  return Key(KeyType.INTERRUPT)      # Ctrl+C
+        return Key(KeyType.UNKNOWN)
 
     def _read_escape_sequence(self) -> Key:
         c1 = sys.stdin.read(1)
@@ -351,6 +406,36 @@ class InlineEditor:
         if handler: handler()
 
     def _render(self):
+        # Handle listening mode UI
+        if self._listening:
+            self._update_terminal_size()
+            elapsed = int(time.time() - self._listen_start_time)
+            mins = elapsed // 60
+            secs = elapsed % 60
+            timer_str = f"{mins:02d}:{secs:02d}"
+
+            last_row = getattr(self, '_last_render_row', 0)
+            if last_row > 0: sys.stdout.write(f"\x1b[{last_row}A")
+            sys.stdout.write("\r")
+            sys.stdout.write("\x1b[K")
+            sys.stdout.write(f"\r⏺ Listening... {timer_str}")
+            sys.stdout.write("\x1b[J")
+            sys.stdout.flush()
+            self._last_render_row = 0
+            return
+
+        # Handle transcribing mode UI
+        if self._transcribing:
+            last_row = getattr(self, '_last_render_row', 0)
+            if last_row > 0: sys.stdout.write(f"\x1b[{last_row}A")
+            sys.stdout.write("\r")
+            sys.stdout.write("\x1b[K")
+            sys.stdout.write("\r⧖ Transcribing...")
+            sys.stdout.write("\x1b[J")
+            sys.stdout.flush()
+            self._last_render_row = 0
+            return
+
         # Update terminal size and compute wrapped view
         self._update_terminal_size()
         self._wrapped_view = self._compute_wrapped_view()
@@ -397,6 +482,55 @@ class InlineEditor:
 
         # Remember where we left the cursor for next render
         self._last_render_row = vis_row
+
+    #######################
+    # STT / Recording     #
+    #######################
+
+    def _start_listening(self):
+        self._stt_tempdir = tempfile.TemporaryDirectory(prefix="lc_stt_")
+        self._stt_audio_path = os.path.join(self._stt_tempdir.name, "recording.opus")
+        try:
+            from LXST.Primitives.Recorders import FileRecorder
+            self._stt_recorder = FileRecorder(self._stt_audio_path)
+            self._stt_recorder.start()
+            self._listening = True
+            self._listen_start_time = time.time()
+        except Exception as e:
+            RNS.log(f"Failed to start audio recorder: {e}", RNS.LOG_ERROR)
+            self._cleanup_stt()
+
+    def _stop_listening(self):
+        if self._stt_recorder:
+            try: self._stt_recorder.stop()
+            except Exception as e: RNS.log(f"Failed to stop audio recorder: {e}", RNS.LOG_ERROR)
+        self._listening = False
+
+    def _do_transcription(self) -> Dict[str, Any]:
+        self._transcribing = True
+        self._render()
+        result = {"success": False, "error": "No transcription backend configured"}
+        try:
+            if self._transcribe_callback and self._stt_audio_path:
+                result = self._transcribe_callback(self._stt_audio_path)
+        finally:
+            self._transcribing = False
+            self._cleanup_stt()
+        return result
+
+    def _cleanup_stt(self):
+        self._stt_recorder = None
+        if self._stt_tempdir:
+            try: self._stt_tempdir.cleanup()
+            except Exception as e: RNS.log(f"Failed to clean up temporary directory for recording: {e}", RNS.LOG_ERROR)
+            self._stt_tempdir = None
+        self._stt_audio_path = None
+
+    def _show_stt_error(self, message: str):
+        sys.stdout.write("\r\x1b[K")
+        sys.stdout.write(f"Error: {message}")
+        sys.stdout.flush()
+        time.sleep(1.0)
 
     #######################
     # Buffer manipulation #
@@ -639,10 +773,8 @@ class InlineEditor:
 
         # Find word boundary before cursor
         i = self.cursor_col - 1
-        while i >= 0 and not line[i].isalnum():
-            i -= 1
-        while i >= 0 and line[i].isalnum():
-            i -= 1
+        while i >= 0 and not line[i].isalnum(): i -= 1
+        while i >= 0 and     line[i].isalnum(): i -= 1
 
         killed = line[i+1:self.cursor_col]
         self.buffer[self.cursor_row] = line[:i+1] + line[self.cursor_col:]
@@ -776,6 +908,7 @@ def main():
     print("- Ctrl+Y: yank from kill ring")
     print("- Ctrl+T: transpose characters")
     print("- Ctrl+L: clear and redraw screen")
+    print("- Ctrl+R / Ctrl+Space: toggle speech-to-text recording")
     print("- Ctrl+D: submit and display result")
     print("- Ctrl+C: cancel\n")
     

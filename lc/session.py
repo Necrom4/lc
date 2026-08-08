@@ -613,7 +613,11 @@ class Session:
                 if self.control_plane.transcription_enabled: transcription_config = self.config.model
                 else:                                        transcription_config = None
 
-                editor = InlineEditor(history_file=history_path, transcription_config=transcription_config)
+                if transcription_config:
+                    transcribe_callback = lambda path: self._create_model_backend().transcribe_speech(path)
+                else: transcribe_callback = None
+
+                editor = InlineEditor(history_file=history_path, transcription_config=transcription_config, transcribe_callback=transcribe_callback)
                 print(TTYRenderer.RESET, end="")
                 user_input = editor.read("lc> ").strip()
 
