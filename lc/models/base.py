@@ -40,3 +40,18 @@ class ModelBackend:
                 - error (str|None)
         """
         raise NotImplementedError
+
+    def transcribe_speech(self, audio_path: str) -> Dict[str, Any]:
+        """
+        Transcribe speech from audio file.
+
+        Args:
+            audio_path: Path to audio file.
+
+        Returns:
+            Response dict with keys:
+                - success (bool)
+                - text (str|None)
+                - error (str|None)
+        """
+        raise NotImplementedError

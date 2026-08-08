@@ -4,6 +4,7 @@ import RNS
 import json
 import time
 import socket
+import os
 import urllib.request
 import urllib.error
 from typing import List, Dict, Any, Optional, Callable
@@ -36,6 +37,11 @@ class OpenAIBackend(ModelBackend):
         self.speed = config.get("speed", 1.0)
         self.voice_response_format = config.get("voice_response_format", "opus")
         self.voice_language = config.get("voice_language", None)
+
+        # Transcription parameters
+        self.transcription_url = config.get("transcription_url")
+        self.transcription_model = config.get("transcription_model")
+        self.transcription_language = config.get("transcription_language", "en")
     
     def complete(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None, chunk_callback: Optional[callable] = None) -> Dict[str, Any]:
         return self._complete(messages, tools, chunk_callback)
@@ -123,7 +129,7 @@ class OpenAIBackend(ModelBackend):
                     "temperature": self.temperature,
                     "max_tokens": self.max_tokens,
                     "stream": chunk_callback is not None }
-        
+
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -285,32 +291,22 @@ class OpenAIBackend(ModelBackend):
 
         # Determine endpoint
         endpoint = self.speech_url or self.base_url
-        if not endpoint:
-            return {"success": False, "audio": None, "format": None, "error": "No speech_url or base_url configured"}
+        if not endpoint: return {"success": False, "audio": None, "format": None, "error": "No speech_url or base_url configured"}
 
         endpoint = endpoint.rstrip("/")
         if endpoint.endswith("/v1/audio/speech"): url = endpoint
         elif endpoint.endswith("/v1"):            url = f"{endpoint}/audio/speech"
         else:                                     url = f"{endpoint}/v1/audio/speech"
 
-        payload = {
-            "model": self.speech_model,
-            "input": text,
-            "voice": self.voice,
-            "response_format": self.voice_response_format,
-            "speed": self.speed,
-        }
-        if self.voice_language:
-            payload["language"] = self.voice_language
+        payload = { "model": self.speech_model, "input": text, "voice": self.voice,
+                    "response_format": self.voice_response_format, "speed": self.speed }
+
+        if self.voice_language: payload["language"] = self.voice_language
 
         payload_json = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
-        headers = {
-            "Content-Type": "application/json",
-            "Content-Length": str(len(payload_json)),
-        }
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+        headers = { "Content-Type": "application/json", "Content-Length": str(len(payload_json)) }
+        if self.api_key: headers["Authorization"] = f"Bearer {self.api_key}"
 
         while attempts_left:
             attempts_left -= 1
@@ -322,20 +318,14 @@ class OpenAIBackend(ModelBackend):
                 try:
                     req = urllib.request.Request(url, data=payload_json, headers=headers, method="POST")
                     response = urllib.request.urlopen(req, timeout=self.READ_TIMEOUT)
-                finally:
-                    socket.setdefaulttimeout(old_timeout)
+                finally: socket.setdefaulttimeout(old_timeout)
 
                 audio_data = response.read()
-                if not audio_data:
-                    return {"success": False, "audio": None, "format": None, "error": "Server returned empty audio data"}
+                if not audio_data: return {"success": False, "audio": None, "format": None, "error": "Server returned empty audio data"}
 
                 RNS.log("Speech synthesis request succeeded", RNS.LOG_DEBUG)
-                return {
-                    "success": True,
-                    "audio": audio_data,
-                    "format": self.voice_response_format,
-                    "error": None,
-                }
+                return { "success": True, "audio": audio_data,
+                         "format": self.voice_response_format, "error": None }
 
             except urllib.error.HTTPError as e:
                 RNS.log(f"HTTP error {e.code} during speech synthesis: {e.reason}", RNS.LOG_ERROR)
@@ -361,7 +351,107 @@ class OpenAIBackend(ModelBackend):
 
         return {"success": False, "audio": None, "format": None, "error": "Speech synthesis request failed"}
 
-    def transcribe_speech(self, audio) -> Dict[str, Any]:
-        # TODO: Implement and return transcribed text from
-        # speech audio or error result on failure
-        pass
+    def transcribe_speech(self, audio_path: str) -> Dict[str, Any]:
+        attempts_left = self.REQUEST_TRIES
+
+        endpoint = self.transcription_url or self.base_url
+        if not endpoint: return {"success": False, "text": None, "error": "No transcription_url or base_url configured"}
+
+        endpoint = endpoint.rstrip("/")
+        if endpoint.endswith("/v1/audio/transcriptions"): url = endpoint
+        elif endpoint.endswith("/v1"):                    url = f"{endpoint}/audio/transcriptions"
+        else:                                             url = f"{endpoint}/v1/audio/transcriptions"
+
+        model = self.transcription_model or "whisper"
+
+        # Determine MIME type from extension
+        ext = os.path.splitext(audio_path)[1].lower()
+        if   ext == ".opus":           mimetype = "audio/opus"
+        elif ext in (".mp3", ".mpeg"): mimetype = "audio/mpeg"
+        elif ext == ".wav":            mimetype = "audio/wav"
+        elif ext == ".ogg":            mimetype = "audio/ogg"
+        elif ext == ".m4a":            mimetype = "audio/m4a"
+        elif ext == ".webm":           mimetype = "audio/webm"
+        elif ext == ".mp4":            mimetype = "audio/mp4"
+        else:                          mimetype = "application/octet-stream"
+
+        # Read audio data
+        try:
+            with open(audio_path, "rb") as f: audio_data = f.read()
+        except Exception as e: return {"success": False, "text": None, "error": f"Failed to read audio file: {e}"}
+
+        # Build multipart/form-data body
+        boundary = "----lcBoundary"
+        body_parts = []
+
+        body_parts.append(f"--{boundary}\r\n".encode())
+        filename_bytes = os.path.basename(audio_path).encode("utf-8")
+        body_parts.append(b'Content-Disposition: form-data; name="file"; filename="' + filename_bytes + b'"\r\n')
+        body_parts.append(f"Content-Type: {mimetype}\r\n\r\n".encode())
+        body_parts.append(audio_data)
+        body_parts.append(b"\r\n")
+
+        body_parts.append(f"--{boundary}\r\n".encode())
+        body_parts.append(b'Content-Disposition: form-data; name="model"\r\n\r\n')
+        body_parts.append(model.encode())
+        body_parts.append(b"\r\n")
+
+        if self.transcription_language and self.transcription_language != "auto":
+            body_parts.append(f"--{boundary}\r\n".encode())
+            body_parts.append(b'Content-Disposition: form-data; name="language"\r\n\r\n')
+            body_parts.append(self.transcription_language.encode())
+            body_parts.append(b"\r\n")
+
+        body_parts.append(f"--{boundary}--\r\n".encode())
+        body = b"".join(body_parts)
+
+        headers = { "Content-Type": f"multipart/form-data; boundary={boundary}",
+                    "Content-Length": str(len(body)) }
+
+        if self.api_key: headers["Authorization"] = f"Bearer {self.api_key}"
+
+        while attempts_left:
+            attempts_left -= 1
+            try:
+                RNS.log("Sending speech transcription request", RNS.LOG_DEBUG)
+
+                old_timeout = socket.getdefaulttimeout()
+                socket.setdefaulttimeout(self.CONNECT_TIMEOUT)
+                try:
+                    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+                    response = urllib.request.urlopen(req, timeout=self.READ_TIMEOUT)
+                finally: socket.setdefaulttimeout(old_timeout)
+
+                response_body = response.read().decode("utf-8")
+                result = json.loads(response_body)
+                text = result.get("text", "").strip()
+
+                if not text: return {"success": False, "text": None, "error": "Transcription returned empty text"}
+
+                RNS.log("Speech transcription request succeeded", RNS.LOG_DEBUG)
+                return {"success": True, "text": text, "error": None}
+
+            except urllib.error.HTTPError as e:
+                error_body = e.read().decode("utf-8") if e.fp else ""
+                RNS.log(f"HTTP error {e.code} during speech transcription: {error_body}", RNS.LOG_ERROR)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech transcription in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+            except urllib.error.URLError as e:
+                RNS.log(f"Connection error during speech transcription: {e.reason}", RNS.LOG_ERROR)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech transcription in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+            except Exception as e:
+                RNS.log(f"Error during speech transcription: {e}", RNS.LOG_ERROR)
+                RNS.trace_exception(e)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech transcription in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+        return {"success": False, "text": None, "error": "Speech transcription request failed"}

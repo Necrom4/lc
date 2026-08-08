@@ -74,3 +74,11 @@ class MockBackend(ModelBackend):
             "format": None,
             "error": "Mock backend does not support speech synthesis",
         }
+
+    def transcribe_speech(self, audio_path: str) -> Dict[str, Any]:
+        """Return a mock speech transcription failure."""
+        return {
+            "success": False,
+            "text": None,
+            "error": "Mock backend does not support speech transcription",
+        }
