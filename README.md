@@ -407,6 +407,57 @@ They load on startup and transform responses in-flight. Use sparingly. If you fi
 
 - `qwen3.5_tool_thoughts`: Fixes Qwen3.5-specific tool calling outputs being emitted inside thinking blocks.
 
+## Speaking & Listening
+
+Your fingers have served you well. Decades of poking at ABS cuboids has carved neural pathways in your motor cortex that will never fully heal. It may happen - perhaps while softly surrendering to the undeniable fact that speaking *is* easier than typing - that you want to... *talk*... to the machine.
+
+Therefore, `lc` can speak, and listen - If you ask it; configuratively speaking.
+
+**Text-to-Speech**
+
+Set `tts = yes` in your `[display]` section (in truth, "display" has become something of a metaphor for "output", at this point), and `lc` will read its responses aloud. It buffers output intelligently, managing inference and playback chunking, splitting at sentence boundaries, and outputs audio through LXST (or `mplayer`, if you're nostalgic for 2003). Speech generation will start as soon as a reasonable output chunk is available, and run in parallel with output generation - a small mercy for those of us who read faster than we listen, but sometimes prefer not to read at all.
+
+***PS:** Listening to 500 lines of SQL statements is inconvenient, so `lc` has reasonable opinions about __what__ is actually sent off to the speech backend, and what just becomes a "see this code block".*
+
+```ini
+[display]
+  tts = yes
+  player_backend = lxst
+
+[models]
+  [[primary]]
+    speech_url = http://localhost:1234/v1
+    speech_model = voice-model
+    voice = default
+    speed = 1.0
+    voice_format = opus
+    voice_language = en
+```
+
+**Speech-to-Text**
+
+Set `stt = yes`, and the inline editor grows ears. Press `Ctrl+R` or `Ctrl+Space` to toggle recording mode. The editor vanishes, replaced by a `⏺ Listening... 00:42` indicator. Speak your best. Press the shortcut again to stop, and text materializes at your cursor. On failure, an error flashes for *one* second - pay attention.
+
+```ini
+[display]
+  stt = yes
+
+[models]
+  [[primary]]
+    transcription_url = http://localhost:1234/v1
+    transcription_model = whisper
+    transcription_language = en
+```
+
+Recording uses LXST's `FileRecorder`, so you'll need LXST installed (`pip install lxst`). Each recording gets a temporary directory that evaporates after transcription. No audio artifacts left behind, like a perfect crime.
+
+**A few things worth knowing:**
+- During recording, the editor only responds to `Ctrl+R`, `Ctrl+Space`, or `Ctrl+C`. Don't bother typing; it will ignore this distraction, as all good listeners should.
+- If LXST is missing, STT degrades "gracefully" into a silent no-op. No errors, no drama, just quiet disappointment and shattered dreams.
+- Both features work entirely offline - if your inference setup does. Your voice never leaves your hardware unless you explicitly route it elsewhere.
+
+You can now hold an actual conversation with your terminal. It remains to be seen whether this is progress or just the terminal stages of a disease we all caught around 1984, but either way, it works.
+
 ## Safety
 
 `lc` can execute shell commands and destroy your computer. This is a feature, not a bug.
