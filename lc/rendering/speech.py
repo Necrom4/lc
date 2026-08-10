@@ -335,7 +335,9 @@ VARIOUS_PHONETICS = {
     " Et al.": " and others",
     " ./": " ",
     " tbsp ": " tablespoon ",
-    " tsp ": " teaspoon "
+    " tsp ": " teaspoon ",
+    " ~": " approximately",
+    "% ": " percent ",
 }
 
 ACRONYM_PHONETICS = {
