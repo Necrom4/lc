@@ -648,5 +648,9 @@ ACRONYM_PHONETICS = {
     "LLaVA": "lava",
     "base64": "base sixty four",
     "FLAC": "flac",
+    "stderr": "standard error",
+    "stdin": "standard in",
+    "stdout": "standard out",
+    "ffmpeg": "eff eff empeg",
     # "JSON": "jay-son",
 }

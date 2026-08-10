@@ -11,6 +11,7 @@ import termios
 import tty
 import shutil
 import tempfile
+import subprocess
 from enum import Enum, auto
 from pathlib import Path
 from typing import Optional, Callable, Any, Dict
@@ -149,7 +150,7 @@ class InlineEditor:
                         self._stop_listening()
                         self._capture_direct_audio()
                         self._render()
-                        return ""
+                        if self.captured_audio: return ""
                     self._render()
                     continue
 
@@ -551,12 +552,19 @@ class InlineEditor:
         import base64
         try:
             if self._stt_audio_path and os.path.exists(self._stt_audio_path):
-                with open(self._stt_audio_path, "rb") as f:
-                    audio_data = f.read()
+                if not shutil.which("ffmpeg"): raise RuntimeError("ffmpeg not found in PATH")
+
+                mp3_path = self._stt_audio_path.replace(".opus", ".mp3")
+                result = subprocess.run(["ffmpeg", "-y", "-i", self._stt_audio_path, "-ar", "16000", "-ac", "1", "-b:a", "32k", mp3_path],
+                                        capture_output=True, text=True )
+                if result.returncode != 0: raise RuntimeError(f"ffmpeg conversion failed: {result.stderr.strip()}")
+
+                with open(mp3_path, "rb") as f: audio_data = f.read()
                 self.captured_audio = base64.b64encode(audio_data).decode("utf-8")
         except Exception as e:
             RNS.log(f"Failed to capture direct audio: {e}", RNS.LOG_ERROR)
             self._show_stt_error(f"Failed to capture audio: {e}")
+            self.captured_audio = None
         finally:
             self._cleanup_stt()
 
