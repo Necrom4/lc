@@ -76,12 +76,9 @@ class StreamingSpeechPreprocessor:
         for pattern, replacement, _original in self._acronym_map:
             def replace_func(match, repl=replacement):
                 matched_text = match.group(0)
-                if matched_text == matched_text.upper():
-                    return repl
-                elif matched_text == matched_text.lower():
-                    return repl.lower()
-                else:
-                    return repl
+                if matched_text == matched_text.upper():   return repl
+                elif matched_text == matched_text.lower(): return repl.lower()
+                else:                                      return repl
 
             text = pattern.sub(replace_func, text)
 
@@ -208,8 +205,6 @@ class StreamingSpeechPreprocessor:
         code = code.replace("{", '')
         code = code.replace("}", '')
         code = code.replace("@", ' at ')
-        code = code.replace("", '')
-        code = code.replace("", '')
         return code
 
     @staticmethod

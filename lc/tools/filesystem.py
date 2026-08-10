@@ -157,7 +157,11 @@ class Filesystem(Toolkit):
             The audio data in audio modality for direct listening
         """
         
+        import os
         import base64
+        import shutil
+        import subprocess
+        import tempfile
         
         try:
             file_path = Path(path).expanduser()
@@ -175,22 +179,50 @@ class Filesystem(Toolkit):
             if file_size > limit_bytes:
                 return f"Error: Audio file exceeds size limit of {limit_mb} MB ({file_size / (1024*1024):.1f} MB)"
             
-            # Detect mime type
             suffix = file_path.suffix.lower()
-            mime_types = { '.mp3': 'audio/mpeg',
-                           '.wav': 'audio/wav',
-                           '.flac': 'audio/flac',
-                           '.ogg': 'audio/ogg',
-                           '.opus': 'audio/opus',
-                           '.m4a': 'audio/mp4',
-                           '.aac': 'audio/aac',
-                           '.wma': 'audio/x-ms-wma' }
-
-            mime_type = mime_types.get(suffix, 'audio/mpeg')
+            read_path = file_path
+            mime_type = 'audio/mpeg'
+            tmp_path = None
+            
+            # If not MP3, try to transcode to MP3 with ffmpeg
+            if suffix != '.mp3':
+                if shutil.which("ffmpeg"):
+                    try:
+                        fd, tmp_path_str = tempfile.mkstemp(suffix=".mp3")
+                        os.close(fd)
+                        tmp_path = Path(tmp_path_str)
+                        result = subprocess.run(["ffmpeg", "-y", "-i", str(file_path), "-ar", "16000", "-ac", "1", "-b:a", "32k", str(tmp_path)],
+                                                capture_output=True, text=True)
+                        if result.returncode == 0: read_path = tmp_path
+                        else:
+                            # Transcoding failed, fall back to original
+                            tmp_path.unlink(missing_ok=True)
+                            tmp_path = None
+                    except Exception as e:
+                        # Any error during conversion, fall back to original
+                        if tmp_path:
+                            tmp_path.unlink(missing_ok=True)
+                            tmp_path = None
+            
+            # If we didn't convert (or conversion failed), detect original mime type
+            if read_path == file_path:
+                mime_types = { '.mp3': 'audio/mpeg',
+                               '.wav': 'audio/wav',
+                               '.flac': 'audio/flac',
+                               '.ogg': 'audio/ogg',
+                               '.opus': 'audio/opus',
+                               '.m4a': 'audio/mp4',
+                               '.aac': 'audio/aac',
+                               '.wma': 'audio/x-ms-wma' }
+                mime_type = mime_types.get(suffix, 'audio/mpeg')
             
             # Read and encode
-            audio_data = file_path.read_bytes()
+            audio_data = read_path.read_bytes()
             encoded = base64.b64encode(audio_data).decode('utf-8')
+            
+            # Clean up temp file if we created one
+            if tmp_path:
+                tmp_path.unlink(missing_ok=True)
             
             return f"data:{mime_type};base64,{encoded}"
             
