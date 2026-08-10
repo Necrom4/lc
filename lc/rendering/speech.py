@@ -647,5 +647,6 @@ ACRONYM_PHONETICS = {
     "OOM": "out of memory",
     "LLaVA": "lava",
     "base64": "base sixty four",
+    "FLAC": "flac",
     # "JSON": "jay-son",
 }

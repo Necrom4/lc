@@ -41,6 +41,7 @@ class KeyType(Enum):
     TRANSPOSE       = auto()  # Ctrl+T     - transpose characters
     REFRESH         = auto()  # Ctrl+L     - clear and redraw screen
     RECORD_TOGGLE   = auto()  # Ctrl+R / Ctrl+Space
+    RECORD_DIRECT   = auto()  # Ctrl+S
     UNKNOWN         = auto()
 
 
@@ -93,6 +94,7 @@ class InlineEditor:
         self._stt_recorder = None
         self._stt_tempdir = None
         self._stt_audio_path = None
+        self.captured_audio = None
 
         if transcription_config and transcribe_callback:
             try:
@@ -137,6 +139,17 @@ class InlineEditor:
                             text = result.get("text", "")
                             for char in text: self._insert_char(char)
                         else: self._show_stt_error(result.get("error", "Transcription failed"))
+                    self._render()
+                    continue
+
+                if key.type == KeyType.RECORD_DIRECT:
+                    if not self._listening:
+                        if self._stt_available: self._start_listening()
+                    else:
+                        self._stop_listening()
+                        self._capture_direct_audio()
+                        self._render()
+                        return ""
                     self._render()
                     continue
 
@@ -319,6 +332,7 @@ class InlineEditor:
         if ord(c) == 20: return Key(KeyType.TRANSPOSE)                     # Ctrl+T
         if ord(c) == 12: return Key(KeyType.REFRESH)                       # Ctrl+L
         if ord(c) == 18: return Key(KeyType.RECORD_TOGGLE)                 # Ctrl+R
+        if ord(c) == 19: return Key(KeyType.RECORD_DIRECT)                 # Ctrl+S
         if ord(c) == 0:  return Key(KeyType.RECORD_TOGGLE)                 # Ctrl+Space
         return Key.from_char(c) # Regular characters
 
@@ -330,6 +344,7 @@ class InlineEditor:
         if not c:
             return None
         if ord(c) == 18: return Key(KeyType.RECORD_TOGGLE)  # Ctrl+R
+        if ord(c) == 19: return Key(KeyType.RECORD_DIRECT)  # Ctrl+S
         if ord(c) == 0:  return Key(KeyType.RECORD_TOGGLE)  # Ctrl+Space
         if ord(c) == 3:  return Key(KeyType.INTERRUPT)      # Ctrl+C
         return Key(KeyType.UNKNOWN)
@@ -531,6 +546,19 @@ class InlineEditor:
         sys.stdout.write(f"Error: {message}")
         sys.stdout.flush()
         time.sleep(1.0)
+
+    def _capture_direct_audio(self):
+        import base64
+        try:
+            if self._stt_audio_path and os.path.exists(self._stt_audio_path):
+                with open(self._stt_audio_path, "rb") as f:
+                    audio_data = f.read()
+                self.captured_audio = base64.b64encode(audio_data).decode("utf-8")
+        except Exception as e:
+            RNS.log(f"Failed to capture direct audio: {e}", RNS.LOG_ERROR)
+            self._show_stt_error(f"Failed to capture audio: {e}")
+        finally:
+            self._cleanup_stt()
 
     #######################
     # Buffer manipulation #
@@ -909,6 +937,7 @@ def main():
     print("- Ctrl+T: transpose characters")
     print("- Ctrl+L: clear and redraw screen")
     print("- Ctrl+R / Ctrl+Space: toggle speech-to-text recording")
+    print("- Ctrl+S: record and send audio directly to model")
     print("- Ctrl+D: submit and display result")
     print("- Ctrl+C: cancel\n")
     

@@ -525,6 +525,31 @@ class Session:
 
             except Exception as e: return ExecutionResult(success=False, error=str(e))
             finally: self._unlock()
+
+    def _handle_direct_audio(self, audio_base64: str, gate_level: Optional[int] = None) -> None:
+        try:
+            self.conversation.append({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "[Voice message]"},
+                    {"type": "input_audio", "input_audio": {"data": audio_base64}}
+                ]
+            })
+            shifted, shift_msg = self._check_and_shift_context()
+            if shifted: RNS.log(f"Context shift performed: {shift_msg}", RNS.LOG_INFO)
+
+            model_backend = self._create_model_backend()
+            toolkits = self._load_toolkits()
+
+            if not self.control_plane: raise SystemError("No control plane available, cannot execute")
+            agent  = Agent(session=self, model_backend=model_backend, toolkits=toolkits, gate_level=gate_level)
+            output = agent.run_turn("", checkpoint_callback=self.save)
+
+            self.turn_count += 1
+            self.save()
+
+        except Exception as e:
+            print(f"\nError: {e}", file=sys.stderr)
     
     ######################
     # Persistent daemon  #
@@ -620,6 +645,12 @@ class Session:
                 editor = InlineEditor(history_file=history_path, transcription_config=transcription_config, transcribe_callback=transcribe_callback)
                 print(TTYRenderer.RESET, end="")
                 user_input = editor.read("lc> ").strip()
+
+                if hasattr(editor, "captured_audio") and editor.captured_audio:
+                    self._handle_direct_audio(editor.captured_audio, gate_level=gate_level)
+                    editor.captured_audio = None
+                    print(f"\n")
+                    continue
 
                 if not user_input: print(); break
                 else:              print()
