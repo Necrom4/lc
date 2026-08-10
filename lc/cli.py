@@ -536,6 +536,9 @@ def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> i
                         url = item.get("input_video", {}).get("url", "")
                         if url.startswith("data:"): add(f"> *[Video data URI: {len(url)} chars]*")
                         else: add(f"> *[Video: {url}]*")
+                    elif item.get("type") == "input_audio":
+                        data = item.get("input_audio", {}).get("data", "")
+                        add(f"> *[Audio data: {len(data)} chars]*")
                 add()
             else:
                 text = content or ""

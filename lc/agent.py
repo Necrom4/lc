@@ -140,6 +140,18 @@ class Agent:
                         else:
                             self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
                                                               "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load video]"})
+                elif modality == "audio":
+                    if not self.model.config.get("audio"):
+                        self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                          "name": tool_call.get("function", {}).get("name"), "content": "[Cannot play audio, audio not enabled]"})
+                    else:
+                        audio_content = self._create_audio_content(result, tool_call)
+                        if audio_content:
+                            self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                              "name": tool_call.get("function", {}).get("name"), "content": audio_content})
+                        else:
+                            self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                              "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load audio]"})
                 else:
                     self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
                                                       "name": tool_call.get("function", {}).get("name"), "content": result})
@@ -338,6 +350,25 @@ class Agent:
         
         return [ {"type": "text", "text": f"Video: {filename}"},
                  {"type": "input_video", "input_video": {"data": base64_data}} ]
+
+    def _create_audio_content(self, audio_data: str, tool_call: Dict[str, Any]) -> list:
+        function = tool_call.get("function", {})
+        arguments_raw = function.get("arguments", "{}")
+        if isinstance(arguments_raw, str):
+            try: arguments = json.loads(arguments_raw)
+            except: arguments = {}
+        else: arguments = arguments_raw
+        
+        path = arguments.get("path", "audio")
+        filename = path.split("/")[-1] if "/" in path else path
+        if not audio_data.startswith("data:audio/"): return [{"type": "text", "text": f"[Invalid audio data for {filename}]"}]
+        
+        match = re.match(r"data:([^;]+);base64,(.+)", audio_data)
+        if not match: return [{"type": "text", "text": f"[Could not parse audio data for {filename}]"}]
+        mime_type, base64_data = match.groups()
+        
+        return [ {"type": "text", "text": f"Audio: {filename}"},
+                 {"type": "input_audio", "input_audio": {"data": base64_data}} ]
 
     def _load_skill(self, skill_name: str) -> str:
         if not hasattr(self.session, 'skill_registry'): return "Error: Skill registry not available"

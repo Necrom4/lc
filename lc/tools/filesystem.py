@@ -145,6 +145,57 @@ class Filesystem(Toolkit):
             
         except Exception as e: return f"Error reading video: {e}"
     
+    @tool(gate_level=0, modality="audio")
+    def listen_audio(self, path: str) -> str:
+        """
+        Listen to an audio file in audio modality.
+        
+        Args:
+            path: Path to the audio file
+        
+        Returns:
+            The audio data in audio modality for direct listening
+        """
+        
+        import base64
+        
+        try:
+            file_path = Path(path).expanduser()
+            
+            if not file_path.exists():
+                return f"Error: File not found: {path}"
+            
+            # Check size limit
+            limit_mb = 50
+            if self.context and self.context.config:
+                model_config = self.context.config.model
+                limit_mb = model_config.get("audio_size_limit", 50)
+            limit_bytes = limit_mb * 1024 * 1024
+            file_size = file_path.stat().st_size
+            if file_size > limit_bytes:
+                return f"Error: Audio file exceeds size limit of {limit_mb} MB ({file_size / (1024*1024):.1f} MB)"
+            
+            # Detect mime type
+            suffix = file_path.suffix.lower()
+            mime_types = { '.mp3': 'audio/mpeg',
+                           '.wav': 'audio/wav',
+                           '.flac': 'audio/flac',
+                           '.ogg': 'audio/ogg',
+                           '.opus': 'audio/opus',
+                           '.m4a': 'audio/mp4',
+                           '.aac': 'audio/aac',
+                           '.wma': 'audio/x-ms-wma' }
+
+            mime_type = mime_types.get(suffix, 'audio/mpeg')
+            
+            # Read and encode
+            audio_data = file_path.read_bytes()
+            encoded = base64.b64encode(audio_data).decode('utf-8')
+            
+            return f"data:{mime_type};base64,{encoded}"
+            
+        except Exception as e: return f"Error reading audio: {e}"
+    
     @tool(gate_level=1)
     def write(self, path: str, content: str, allow_overwrite: bool = False) -> str:
         """
