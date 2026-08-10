@@ -128,6 +128,18 @@ class Agent:
                         else:
                             self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
                                                               "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load image]"})
+                elif modality == "video":
+                    if not self.model.config.get("video"):
+                        self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                          "name": tool_call.get("function", {}).get("name"), "content": "[Cannot display video, video not enabled]"})
+                    else:
+                        video_content = self._create_video_content(result, tool_call)
+                        if video_content:
+                            self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                              "name": tool_call.get("function", {}).get("name"), "content": video_content})
+                        else:
+                            self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                              "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load video]"})
                 else:
                     self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
                                                       "name": tool_call.get("function", {}).get("name"), "content": result})
@@ -307,6 +319,25 @@ class Agent:
         
         return [ {"type": "text", "text": f"Image: {filename}"},
                  {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{base64_data}"}} ]
+
+    def _create_video_content(self, video_data: str, tool_call: Dict[str, Any]) -> list:
+        function = tool_call.get("function", {})
+        arguments_raw = function.get("arguments", "{}")
+        if isinstance(arguments_raw, str):
+            try: arguments = json.loads(arguments_raw)
+            except: arguments = {}
+        else: arguments = arguments_raw
+        
+        path = arguments.get("path", "video")
+        filename = path.split("/")[-1] if "/" in path else path
+        if not video_data.startswith("data:video/"): return [{"type": "text", "text": f"[Invalid video data for {filename}]"}]
+        
+        match = re.match(r"data:([^;]+);base64,(.+)", video_data)
+        if not match: return [{"type": "text", "text": f"[Could not parse video data for {filename}]"}]
+        mime_type, base64_data = match.groups()
+        
+        return [ {"type": "text", "text": f"Video: {filename}"},
+                 {"type": "input_video", "input_video": {"data": base64_data}} ]
 
     def _load_skill(self, skill_name: str) -> str:
         if not hasattr(self.session, 'skill_registry'): return "Error: Skill registry not available"

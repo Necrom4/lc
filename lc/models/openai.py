@@ -88,6 +88,7 @@ class OpenAIBackend(ModelBackend):
                         if isinstance(part, dict) and "type" in part:
                             if part["type"] == "text" and "text" in part: valid_parts.append(part)
                             elif part["type"] == "image_url" and "image_url" in part: valid_parts.append(part)
+                            elif part["type"] == "input_video" and "input_video" in part: valid_parts.append(part)
                     
                     clean_msg["content"] = valid_parts if valid_parts else "[Invalid content]"
                 

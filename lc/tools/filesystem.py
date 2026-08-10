@@ -94,6 +94,57 @@ class Filesystem(Toolkit):
             
         except Exception as e: return f"Error reading image: {e}"
     
+    @tool(gate_level=0, modality="video")
+    def view_video(self, path: str) -> str:
+        """
+        View a video file in video modality.
+        
+        Args:
+            path: Path to the video file
+        
+        Returns:
+            The video data in video modality for direct viewing
+        """
+        
+        import base64
+        
+        try:
+            file_path = Path(path).expanduser()
+            
+            if not file_path.exists():
+                return f"Error: File not found: {path}"
+            
+            # Check size limit
+            limit_mb = 50
+            if self.context and self.context.config:
+                model_config = self.context.config.model
+                limit_mb = model_config.get("video_size_limit", 50)
+            limit_bytes = limit_mb * 1024 * 1024
+            file_size = file_path.stat().st_size
+            if file_size > limit_bytes:
+                return f"Error: Video file exceeds size limit of {limit_mb} MB ({file_size / (1024*1024):.1f} MB)"
+            
+            # Detect mime type
+            suffix = file_path.suffix.lower()
+            mime_types = { '.mp4': 'video/mp4',
+                           '.webm': 'video/webm',
+                           '.mov': 'video/quicktime',
+                           '.avi': 'video/x-msvideo',
+                           '.mkv': 'video/x-matroska',
+                           '.m4v': 'video/mp4',
+                           '.mpeg': 'video/mpeg',
+                           '.mpg': 'video/mpeg' }
+
+            mime_type = mime_types.get(suffix, 'video/mp4')
+            
+            # Read and encode
+            video_data = file_path.read_bytes()
+            encoded = base64.b64encode(video_data).decode('utf-8')
+            
+            return f"data:{mime_type};base64,{encoded}"
+            
+        except Exception as e: return f"Error reading video: {e}"
+    
     @tool(gate_level=1)
     def write(self, path: str, content: str, allow_overwrite: bool = False) -> str:
         """

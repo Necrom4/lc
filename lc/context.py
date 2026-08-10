@@ -154,11 +154,15 @@ class ContextAnalyzer:
         elif isinstance(content, list):
             char_count = 0
             image_count = 0
+            video_count = 0
             for item in content:
                 if item.get("type") == "text":        char_count += len(item.get("text", ""))
                 elif item.get("type") == "image_url": image_count += 1
+                elif item.get("type") == "input_video": video_count += 1
             # Add token estimate for image (typically ~200-500 tokens depending on model)
             char_count += image_count * 300
+            # Add token estimate for video (conservative multi-frame estimate)
+            char_count += video_count * 2000
         
         else: char_count = 0
 
