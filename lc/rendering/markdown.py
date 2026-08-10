@@ -1,5 +1,6 @@
 # Copyright (c) 2026 Mark Qvist - See LICENSE.md and README.md
 
+import RNS
 import re
 import shutil
 from typing import Optional, TextIO, List, Tuple
@@ -473,6 +474,7 @@ class StreamingMarkdownRenderer:
         self.line_buffer = ""
         self.in_code_block = False
         self.code_fence_indent = ""
+        self.consecutive_newlines = 0
 
         self.in_table = False
         self.table_buffer = []
@@ -520,6 +522,9 @@ class StreamingMarkdownRenderer:
     def _flush_line(self, pre: str = "", end="\n") -> None:
         line = self.line_buffer
         self.line_buffer = ""
+
+        if line == "": self.consecutive_newlines += 1
+        else:          self.consecutive_newlines  = 0
         
         # Check for code fence
         is_fence, fence_indent = self.formatter.detect_code_fence(line)

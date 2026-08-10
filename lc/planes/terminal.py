@@ -109,6 +109,7 @@ class TTYRenderer:
         if self.show_reasoning:
             if not self._in_reasoning: self.start_reasoning()
             self.write(chunk, end="")
+            self._last_reasoning_char = chunk[-1] if chunk else None
             self._last_streamed = "reasoning"
 
     def cleanup(self) -> None:
@@ -640,7 +641,8 @@ class TTYRenderer:
     def _guard_reasoning(self):
         if self.show_reasoning and self._in_reasoning:
             self.end_reasoning()
-            self.write("\n", end="")
+            if hasattr(self, "_last_reasoning_char"):
+                if self._last_reasoning_char != "\n": self.write("\n", end="")
 
         if self.show_reasoning == False and self._in_reasoning:
             self._in_reasoning = False
@@ -648,7 +650,10 @@ class TTYRenderer:
 
     def _guard_content(self):
         if self._last_streamed == "content":
-            self.write("\n", end="\n")
+            if self._render_markdown and self._md_streamer:
+                if len(self._md_streamer.line_buffer) > 0: self._md_streamer.ingest("\n")
+                if self._md_streamer.consecutive_newlines == 0: self._md_streamer.ingest("\n")
+            else: self.write("\n", end="\n")
             self._last_streamed = None
 
     def _guard_preparing(self):
