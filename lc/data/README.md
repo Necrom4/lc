@@ -459,6 +459,45 @@ Recording uses LXST's `FileRecorder`, so you'll need LXST installed (`pip instal
 
 You can now hold an actual conversation with your terminal. It remains to be seen whether this is progress or just the terminal stages of a disease we all caught around 1984. Either way, it works.
 
+## Seeing & Hearing
+
+Some models have grown eyes and ears. You can show them a video of your cat knocking over a cup of coffee, and they'll "understand" why you're upset. If your local model supports multimodal input, `lc` can feed it images, video and audio directly.
+
+**Vision**
+
+The filesystem toolkit can show images to the model via `view_image`. The agent detects the image modality, verifies that your model config has vision enabled, and injects the image into the conversation. The model sees it. Hopefully it comprehends it. No guarantees - it's still a neural network trained on the internet, and the internet thinks cats are gods.
+
+**Video**
+
+If your model understands video (and your `llama-server` has `ffmpeg` available), `view_video` works similarly. The video file is sent directly to the model as input. Be warned: videos are large, context-hungry abominations. A 30-second clip will consume upwards of 14,000 tokens.
+
+**Audio**
+
+For models that can hear, the `listen_audio` tool lets the model receive the raw audio data - not a transcription, but the actual waveform (or as close as a base64 string can get to one). This is useful when tone, cadence, or background sounds matter. MP3, WAV and FLAC are supported. OPUS is not - the underlying decoder is `miniaudio`, not `ffmpeg`, and miniaudio is picky. This is `llama.cpp`'s fault, not mine. Although, if you have `ffmpeg` installed, `lc` will attempt to transcode unsupported formats to MP3 for you on the fly.
+
+**Direct Voice Interaction**
+
+In interactive mode, you can bypass transcription entirely and speak directly to the model. Press `Ctrl+S` in the editor to start recording. Speak. Press `Ctrl+S` again. Your voice (or whatever noises you prefer to make) is sent off. The model hears you. You hear it back if TTS is enabled. It's like a phone call, except the other party is a quantized matrix multiplication roadshow running on your graphics card.
+
+Configuration for a fully multimodal model:
+
+```ini
+[models]
+  [[primary]]
+    vision = yes
+    video = yes
+    video_size_limit = 50
+    audio = yes
+    audio_size_limit = 50
+```
+
+Size limits are in megabytes. Videos and audio files exceeding the limit are rejected before they clog your context window. Yes, this approach is crude, but it's better than nothing, and we can't magically tokenize a video and do the counting before actually tokenizing it, can we?
+
+**A few things worth knowing:**
+- The model must support the modality. Loading a text-only model and enabling `video = yes` will not give it eyes. It will just give you error messages.
+- Video requires `llama-server` to have `ffmpeg` and `ffprobe` in its `PATH`. If it doesn't, you'll get some confusing log entries on the inference machine.
+- Direct voice recording (`Ctrl+S`) converts to MP3 on the fly using `ffmpeg`. If ffmpeg is missing on your system, you'll see an error for one second and the editor will return, ready for typing.
+
 ## Safety
 
 `lc` can execute shell commands and destroy your computer. This is a feature, not a bug.
