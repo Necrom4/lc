@@ -196,6 +196,7 @@ class StreamingSpeechPreprocessor:
         code = code.replace("|", " ")
         code = code.replace("+", " plus ")
         code = code.replace("-", " minus ")
+        code = code.replace(" ~/", " home directory slash ")
         code = code.replace("/", " slash ")
         code = code.replace('\\', " backslash ")
         code = code.replace('"', "")

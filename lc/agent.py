@@ -216,7 +216,7 @@ class Agent:
             self.session.control_plane.event_tool_result(cast_error)
             return cast_error, "text"
         
-        toolkit._lc_context = Context(session=self.session, config=self.session.config)
+        toolkit._lc_context = Context(session=self.session, config=self.session.config, model=self.model.config)
         
         modality = toolkit.get_modality(method_name)
         tool_gate = toolkit._gate_levels.get(method_name, toolkit.gate_level)

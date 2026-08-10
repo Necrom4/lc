@@ -116,8 +116,8 @@ class Filesystem(Toolkit):
             
             # Check size limit
             limit_mb = 50
-            if self.context and self.context.config:
-                model_config = self.context.config.model
+            if self.context and self.context.model:
+                model_config = self.context.model
                 limit_mb = model_config.get("video_size_limit", 50)
             limit_bytes = limit_mb * 1024 * 1024
             file_size = file_path.stat().st_size
@@ -167,8 +167,8 @@ class Filesystem(Toolkit):
             
             # Check size limit
             limit_mb = 50
-            if self.context and self.context.config:
-                model_config = self.context.config.model
+            if self.context and self.context.model:
+                model_config = self.context.model
                 limit_mb = model_config.get("audio_size_limit", 50)
             limit_bytes = limit_mb * 1024 * 1024
             file_size = file_path.stat().st_size
