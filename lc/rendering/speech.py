@@ -184,6 +184,34 @@ class StreamingSpeechPreprocessor:
         return bool(re.match(r'^\|.*\|', line))
 
     @staticmethod
+    def _process_inline_code(code: str) -> str:
+        code = code.replace("^=", " ex or equals ")
+        code = code.replace("|=", " or equals ")
+        code = code.replace("!=", " doesn't equal ")
+        code = code.replace("+=", " plus equals ")
+        code = code.replace("-=", " minus equals ")
+        code = code.replace("==", " is equal to ")
+        code = code.replace("=", " equals ")
+        code = code.replace("_", " ")
+        code = code.replace("|", " ")
+        code = code.replace("+", " plus ")
+        code = code.replace("-", " minus ")
+        code = code.replace("/", " slash ")
+        code = code.replace('\\', " backslash ")
+        code = code.replace('"', "")
+        code = code.replace("'", "")
+        code = code.replace("(", '')
+        code = code.replace(")", '')
+        code = code.replace("[", '')
+        code = code.replace("]", '')
+        code = code.replace("{", '')
+        code = code.replace("}", '')
+        code = code.replace("@", ' at ')
+        code = code.replace("", '')
+        code = code.replace("", '')
+        return code
+
+    @staticmethod
     def _process_text_line(line: str) -> str:
         text = line
 
@@ -198,7 +226,8 @@ class StreamingSpeechPreprocessor:
         text = re.sub(r'(?<![*_])([*_])(.*?)\1(?![*_])', r'\2', text)
 
         # Inline code
-        text = re.sub(r'`([^`]+)`', r'\1', text)
+        # text = re.sub(r'`([^`]+)`', r'\1', text)
+        text = re.sub(r'`([^`]+)`', lambda m: StreamingSpeechPreprocessor._process_inline_code(m.group(1)), text)
 
         # Headers
         text = re.sub(r'^#{1,6}\s+(.*)$', r'\1:', text)
@@ -223,6 +252,8 @@ class StreamingSpeechPreprocessor:
         text = text.replace("—", ", ")
         text = text.replace("–", " ")
         text = text.replace("…", ", ")
+        text = text.replace('->', ' to ')
+        text = text.replace('<-', ' from ')
         text = re.sub(r'\.{3,}', ', ', text)
 
         # Whitespace
@@ -612,5 +643,8 @@ ACRONYM_PHONETICS = {
     "PostgreSQL": "Postgres Q L",
     "MongoDB": "Mongo D B",
     "REST": "rest",
+    "OOM": "out of memory",
+    "LLaVA": "lava",
+    "base64": "base sixty four",
     # "JSON": "jay-son",
 }
