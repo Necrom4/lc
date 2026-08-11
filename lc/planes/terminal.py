@@ -614,7 +614,7 @@ class TTYRenderer:
                         path = os.path.join(self._speech_tempdir.name, f"{seq}.{fmt}")
                         with open(path, "wb") as f: f.write(result["audio"])
                         self._speech_turn_cache.append(result)
-                        if self._autospeak or self._force_play and not self._speech_silenced:
+                        if (self._autospeak or self._force_play) and not self._speech_silenced:
                             self._speech_audio_queue.put(path)
                 
                 else: RNS.log(f"Speech synthesis failed: {result.get('error')}", RNS.LOG_ERROR)
