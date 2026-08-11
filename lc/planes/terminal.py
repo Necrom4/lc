@@ -14,7 +14,7 @@ import subprocess
 from typing import Optional
 
 from lc.rendering.markdown import MarkdownFormatter, StreamingMarkdownRenderer
-from lc.rendering.speech import StreamingSpeechPreprocessor
+from lc.rendering.speech import StreamingSpeechPreprocessor, ABBREVS
 from lc.rendering.util import GATE_DESCRIPTIONS
 
 
@@ -52,6 +52,7 @@ class TTYRenderer:
         self._render_markdown = session.config.display.get("render_markdown", False) and self.mode == "tty" and render_markdown
         self._tts             = session.config.display.get("tts", False)             and self.mode == "tty"
         self._stt             = session.config.display.get("stt", False)             and self.mode == "tty"
+        self._autospeak       = False
 
         if self._tts: self._init_speech()
 
@@ -59,10 +60,15 @@ class TTYRenderer:
         self._in_reasoning = False
         self._reasoning_content = ""
         self._spinner_shown = False
+        self._last_response = None
         self._last_streamed = None
         self._last_frame = 0
         self._final = ""
+        self._force_play = False
+        self._speech_silenced = False
         self._audio_playing = False
+        self._active_player = None
+        self._speech_turn_cache = []
 
         self._md_formatter: Optional[MarkdownFormatter] = None
         self._md_streamer: Optional[StreamingMarkdownRenderer] = None
@@ -126,11 +132,62 @@ class TTYRenderer:
         RNS.log(f"Got command: {command}")
         if command.lower().startswith("speech on"):
             self.enable_speech()
-            if self._tts: print("Speech enabled")
+            if self._tts: print("Speech enabled\n")
 
         elif command.lower().startswith("speech off"):
             self.disable_speech()
-            if not self._tts: print("Speech disabled")
+            if not self._tts: print("Speech disabled\n")
+
+        elif command.lower().startswith("speech"):
+            if self._tts: print("Speech is enabled\n")
+            else:         print("Speech is disabled\n")
+
+        elif command.lower().startswith("autospeak on"):
+            self._autospeak = True
+            self._speech_silenced = False
+            print("Autospeak enabled\n")
+
+        elif command.lower().startswith("autospeak off"):
+            self._autospeak = False
+            print("Autospeak disabled\n")
+
+        elif command.lower().startswith("autospeak"):
+            if self._autospeak: print("Autospeak is enabled\n")
+            else:               print("Autospeak is disabled\n")
+
+        elif command.lower().startswith("silence"):
+            if self._audio_playing and self._active_player:
+                with self._speech_audio_queue.mutex: self._speech_audio_queue.queue.clear()
+                # with self._speech_queue.mutex: self._speech_queue.queue.clear()
+                self._speech_silenced = True
+                self._active_player.stop()
+                print("Stopped\n")
+
+        elif command.lower().startswith("speak"):
+            if not self._tts: print("Speech is not enabled\n")
+            else:
+                self._speech_silenced = False
+                if self._speech_turn_cache:
+                    for result in self._speech_turn_cache:
+                        fmt = result.get("format", "opus")
+                        seq = self._speech_seq
+                        self._speech_seq += 1
+                        path = os.path.join(self._speech_tempdir.name, f"{seq}.{fmt}")
+                        with open(path, "wb") as f: f.write(result["audio"])
+                        self._speech_audio_queue.put(path)
+
+                elif self._last_response or self.session.conversation:
+                    if not self._last_response:
+                        last = self.session.conversation[-1]
+                        if last.get("role", None) == "assistant" and last.get("content", None):
+                            self._last_response = last["content"]
+
+                    self.speech_enqueue(self._last_response.rstrip().lstrip())
+                    self.speech_finalize()
+                    self._force_play = True
+                    print("Synthesizing speech\n")
+
+                else: print("Nothing to speak\n")
 
     ##############################
     # Event receivers from agent #
@@ -201,6 +258,9 @@ class TTYRenderer:
         self.write(f"\n{self.RED}✗ Error: {message}{self.RESET}\n")
 
     def event_connecting(self) -> None:
+        self._speech_turn_cache = []
+        self._force_play = False
+        self._speech_silenced = False
         if not self._is_tty(): return
         self._guard_reasoning()
         self._spinner_shown = True
@@ -290,15 +350,7 @@ class TTYRenderer:
     ###################
 
     SPEECH_BLOCK_MAX_CHARS = 375
-    SPEECH_BLOCK_MIN_CHARS = 128
-
-    ABBREVS = {
-        'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'vs', 'etc',
-        'eg', 'ie', 'fig', 'no', 'inc', 'ltd', 'corp', 'co', 'llc',
-        'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep',
-        'oct', 'nov', 'dec', 'st', 'nd', 'rd', 'th', 'vol', 'vols',
-        'pp', 'et', 'al'
-    }
+    SPEECH_BLOCK_MIN_CHARS = 250
 
     @property
     def transcription_enabled(self) -> bool:
@@ -316,9 +368,10 @@ class TTYRenderer:
 
     def _validate_speech_config(self) -> None:
         if self._tts:
-            model_cfg = self.session.config.model
+            model_cfg = self.session.get_model_config()
             speech_url = model_cfg.get("speech_url")
             speech_model = model_cfg.get("speech_model")
+            self._autospeak = model_cfg.get("autospeak", True)
             if not speech_url or not speech_model:
                 RNS.log("TTS enabled but speech_url or speech_model not configured, disabling TTS", RNS.LOG_WARNING)
                 print("TTS enabled but speech_url or speech_model not configured, disabling TTS\n")
@@ -380,10 +433,8 @@ class TTYRenderer:
         if not blocks: return None, text
         first = blocks[0]
         idx = text.find(first)
-        if idx != -1:
-            remainder = text[idx + len(first):].lstrip()
-        else:
-            remainder = text[len(first):].lstrip()
+        if idx != -1: remainder = text[idx + len(first):].lstrip()
+        else:         remainder = text[len(first):].lstrip()
         return first, remainder
 
     def _is_sentence_complete(self, text: str) -> bool:
@@ -400,8 +451,7 @@ class TTYRenderer:
         while i < len(text):
             if text[i] == '\n':
                 j = i
-                while j < len(text) and text[j] == '\n':
-                    j += 1
+                while j < len(text) and text[j] == '\n': j += 1
                 if j - i >= 2:
                     points.append(j)
                     i = j
@@ -425,10 +475,9 @@ class TTYRenderer:
                 # Abbreviation
                 if text[i] == '.':
                     k = i - 1
-                    while k >= 0 and text[k].isalpha():
-                        k -= 1
+                    while k >= 0 and text[k].isalpha(): k -= 1
                     word = text[k + 1:i].lower()
-                    if word in TTYRenderer.ABBREVS:
+                    if word in ABBREVS:
                         i += 1
                         continue
 
@@ -442,10 +491,8 @@ class TTYRenderer:
 
                 # Valid boundary. Consume this terminator and any following !?
                 k = i + 1
-                while k < len(text) and text[k] in '!?':
-                    k += 1
-                while k < len(text) and text[k].isspace():
-                    k += 1
+                while k < len(text) and text[k] in '!?':   k += 1
+                while k < len(text) and text[k].isspace(): k += 1
                 points.append(k)
                 i = k
                 continue
@@ -464,16 +511,14 @@ class TTYRenderer:
             remaining = len(text) - start
             if remaining <= max_chunk:
                 chunk = text[start:].strip()
-                if chunk:
-                    chunks.append(chunk)
+                if chunk: chunks.append(chunk)
                 break
 
             # Prefer splitting at the last comma/semicolon before max_chunk
             end = start + max_chunk
             best = -1
             for i in range(start, end):
-                if text[i] in ',;':
-                    best = i + 1
+                if text[i] in ',;': best = i + 1
 
             if best == -1 or best == start:
                 # Fall back to last space before max_chunk
@@ -485,8 +530,7 @@ class TTYRenderer:
                     best = end  # hard split
 
             chunk = text[start:best].strip()
-            if chunk:
-                chunks.append(chunk)
+            if chunk: chunks.append(chunk)
             start = best
 
         return [c for c in chunks if c]
@@ -509,34 +553,28 @@ class TTYRenderer:
         while idx < len(points):
             # Find the furthest split point we can reach from start
             farthest = idx
-            while farthest < len(points) and points[farthest] - start <= max_chunk_size:
-                farthest += 1
+            while farthest < len(points) and points[farthest] - start <= max_chunk_size: farthest += 1
             farthest -= 1  # back up to last valid
 
             if farthest < idx:
                 # No valid split point reachable; force split the next segment
                 end = points[idx]
                 segment = text[start:end].strip()
-                if segment:
-                    chunks.extend(TTYRenderer._split_oversized(segment, max_chunk_size))
+                if segment: chunks.extend(TTYRenderer._split_oversized(segment, max_chunk_size))
                 start = end
                 idx += 1
             else:
                 segment = text[start:points[farthest]].strip()
-                if segment:
-                    chunks.append(segment)
+                if segment: chunks.append(segment)
                 start = points[farthest]
                 idx = farthest + 1
 
         trailing = text[start:].strip()
         if trailing:
-            if len(trailing) <= max_chunk_size:
-                chunks.append(trailing)
-            else:
-                chunks.extend(TTYRenderer._split_oversized(trailing, max_chunk_size))
+            if len(trailing) <= max_chunk_size: chunks.append(trailing)
+            else:                               chunks.extend(TTYRenderer._split_oversized(trailing, max_chunk_size))
 
-        if len(chunks) > 1:
-            RNS.log(f"Split input into {len(chunks)} chunks", RNS.LOG_DEBUG)
+        if len(chunks) > 1: RNS.log(f"Split input into {len(chunks)} chunks", RNS.LOG_DEBUG)
         return [c for c in chunks if c]
 
     def speech_finalize(self) -> None:
@@ -565,7 +603,9 @@ class TTYRenderer:
                         self._speech_seq += 1
                         path = os.path.join(self._speech_tempdir.name, f"{seq}.{fmt}")
                         with open(path, "wb") as f: f.write(result["audio"])
-                        self._speech_audio_queue.put(path)
+                        self._speech_turn_cache.append(result)
+                        if self._autospeak or self._force_play and not self._speech_silenced:
+                            self._speech_audio_queue.put(path)
                 
                 else: RNS.log(f"Speech synthesis failed: {result.get('error')}", RNS.LOG_ERROR)
             except Exception as e: RNS.log(f"Speech dispatch error: {e}", RNS.LOG_ERROR)
@@ -602,13 +642,16 @@ class TTYRenderer:
             try:
                 self._audio_playing = True
                 player = FilePlayer(path)
+                self._active_player = player
                 player.release_on_finish = True; player.start()
                 while player.running:
                     time.sleep(0.1)
                     if not self._tts: player.stop()
 
             except Exception as e: RNS.log(f"LXST playback failed: {e}", RNS.LOG_ERROR)
-            finally: self._audio_playing = False
+            finally:
+                self._audio_playing = False
+                self._active_player = None
 
         elif backend == "mplayer":
             try:

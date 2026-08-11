@@ -433,6 +433,9 @@ class Session:
         
         return tool_dirs
     
+    def get_model_config(self, model_name: Optional[str] = None):
+        return self.config.get_model_config(model_name or self.model_override)
+
     def _create_model_backend(self, force_mock: bool = False, model_name: Optional[str] = None):
         # CLI override takes precedence, then explicit parameter, then session override
         target_model = model_name or self.model_override
