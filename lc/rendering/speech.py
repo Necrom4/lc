@@ -192,7 +192,7 @@ class StreamingSpeechPreprocessor:
         code = code.replace("_", " ")
         code = code.replace("|", " ")
         code = code.replace("+", " plus ")
-        code = code.replace("-", " minus ")
+        code = code.replace(" - ", " minus ")
         code = code.replace(" ~/", " home directory slash ")
         code = code.replace("/", " slash ")
         code = code.replace('\\', " backslash ")
@@ -256,10 +256,340 @@ class StreamingSpeechPreprocessor:
         text = text.replace("\t", " ")
         text = re.sub(r" +", " ", text)
 
-        # Dot optimization
+        # Composite phonetization (order-critical: currency/units before decimals/numbers/dots)
+        text = StreamingSpeechPreprocessor._optimize_currency(text)
+        text = StreamingSpeechPreprocessor._optimize_units(text)
+        text = StreamingSpeechPreprocessor._optimize_decimals(text)
+        text = StreamingSpeechPreprocessor._optimize_numbers(text)
+
+        # Dot optimization last
         text = StreamingSpeechPreprocessor._optimize_dots(text)
 
         return text.strip()
+
+    _ONES = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+             "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+             "seventeen", "eighteen", "nineteen"]
+    _TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+    _SCALE = [("", ""), ("thousand", "thousand"), ("million", "million"), ("billion", "billion")]
+
+    @staticmethod
+    def _phonetize_integer(number: int) -> str:
+        if number == 0:
+            return "zero"
+        if number < 0:
+            return "negative " + StreamingSpeechPreprocessor._phonetize_integer(-number)
+
+        def _less_than_thousand(n: int) -> str:
+            if n == 0:
+                return ""
+            if n < 20:
+                return StreamingSpeechPreprocessor._ONES[n]
+            if n < 100:
+                tens_word = StreamingSpeechPreprocessor._TENS[n // 10]
+                rem = n % 10
+                if rem:
+                    return f"{tens_word}-{StreamingSpeechPreprocessor._ONES[rem]}"
+                return tens_word
+            hundreds = n // 100
+            rem = n % 100
+            if rem:
+                return f"{StreamingSpeechPreprocessor._ONES[hundreds]} hundred and {_less_than_thousand(rem)}"
+            return f"{StreamingSpeechPreprocessor._ONES[hundreds]} hundred"
+
+        chunks = []
+        n = number
+        while n > 0:
+            chunks.append(n % 1000)
+            n //= 1000
+
+        parts = []
+        for i in range(len(chunks) - 1, -1, -1):
+            chunk = chunks[i]
+            if chunk == 0:
+                continue
+            words = _less_than_thousand(chunk)
+            if i > 0:
+                words += f" {StreamingSpeechPreprocessor._SCALE[i][0]}"
+            parts.append(words)
+
+        # British-style "and" before the final <100 chunk when higher groups exist
+        if len(parts) >= 2 and chunks[0] > 0 and chunks[0] < 100:
+            parts[-1] = "and " + parts[-1]
+
+        return " ".join(parts)
+
+    @staticmethod
+    def _phonetize_digits(text: str) -> str:
+        _DIGIT_MAP = {
+            "0": "zero", "1": "one", "2": "two", "3": "three", "4": "four",
+            "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine"
+        }
+        return " ".join(_DIGIT_MAP[ch] for ch in text if ch in _DIGIT_MAP)
+
+    @staticmethod
+    def _phonetize_decimal_str(s: str) -> str:
+        if "." not in s:
+            return StreamingSpeechPreprocessor._phonetize_integer(int(s))
+        integer_part, frac_part = s.split(".")
+        if integer_part and int(integer_part) != 0:
+            integer_words = StreamingSpeechPreprocessor._phonetize_integer(int(integer_part))
+        else:
+            integer_words = "zero"
+        digit_words = StreamingSpeechPreprocessor._phonetize_digits(frac_part)
+        return f"{integer_words} point {digit_words}"
+
+    @staticmethod
+    def _phonetize_version(version_str: str) -> str:
+        """Phonetize a dotted version string, e.g. '1.2.3' -> 'one dot two dot three'."""
+        parts = version_str.replace('.', ' dot ').split(' dot ')
+        phonetic_parts = [StreamingSpeechPreprocessor._phonetize_integer(int(p)) for p in parts]
+        return ' dot '.join(phonetic_parts)
+
+    @staticmethod
+    def _optimize_decimals(text: str) -> str:
+        # Match decimal numbers but exclude version-like sequences (multiple dots).
+        # Negative lookbehind avoids digits preceded by dot in a chain;
+        # negative lookahead avoids digits followed by dot+digit.
+        pattern = re.compile(r'(?<!\d\.)\b(\d+\.\d+)\b(?!\.\d)')
+
+        def repl(m):
+            match_str = m.group(1)
+            # Protect common standard identifiers (IEEE 802.x, etc.)
+            if re.match(r'^80[0-9]\.\d+$', match_str):
+                return match_str
+            return StreamingSpeechPreprocessor._phonetize_decimal_str(match_str)
+
+        return pattern.sub(repl, text)
+
+    _CODE_CONTEXT = re.compile(r'(?i)(?:serial|code|id|pin|model|part|version)[\s:]*$')
+
+    @staticmethod
+    def _optimize_numbers(text: str) -> str:
+        # Match integers with optional comma separators, excluding version chains
+        # and numbers preceded by hyphens (hostnames/identifiers).
+        pattern = re.compile(r'(?<!\d\.)(?<!-)\b(\d{1,3}(?:,\d{3})+|\d+)\b(?!\.\d)')
+
+        def repl(m):
+            num_str = m.group(1).replace(',', '')
+
+            # Leading zeros indicate a code/serial -> read digit-by-digit
+            if len(num_str) > 1 and num_str.startswith('0'):
+                return StreamingSpeechPreprocessor._phonetize_digits(num_str)
+
+            # Short numbers in code-context -> read digit-by-digit
+            if len(num_str) <= 3:
+                start = max(0, m.start() - 40)
+                window = text[start:m.start()]
+                if StreamingSpeechPreprocessor._CODE_CONTEXT.search(window):
+                    return StreamingSpeechPreprocessor._phonetize_digits(num_str)
+
+            return StreamingSpeechPreprocessor._phonetize_integer(int(num_str))
+
+        return pattern.sub(repl, text)
+
+    _UNIT_FORMS = {
+        # Data storage
+        "B": ("byte", "bytes"),
+        "KB": ("kilobyte", "kilobytes"), "kb": ("kilobyte", "kilobytes"), "Kb": ("kilobyte", "kilobytes"), "K": ("kay", "kays"),
+        "MB": ("megabyte", "megabytes"), "mb": ("megabyte", "megabytes"), "Mb": ("megabyte", "megabytes"), "M": ("meg", "megs"),
+        "GB": ("gigabyte", "gigabytes"), "gb": ("gigabyte", "gigabytes"), "Gb": ("gigabyte", "gigabytes"), "G": ("gig", "gigs"),
+        "TB": ("terabyte", "terabytes"), "tb": ("terabyte", "terabytes"), "Tb": ("terabyte", "terabytes"), "T": ("terra", "terras"),
+        "PB": ("petabyte", "petabytes"), "pb": ("petabyte", "petabytes"), "Pb": ("petabyte", "petabytes"), "P": ("peta", "petas"),
+        "KiB": ("kibibyte", "kibibytes"),
+        "MiB": ("mebibyte", "mebibytes"),
+        "GiB": ("gibibyte", "gibibytes"),
+        "TiB": ("tebibyte", "tebibytes"),
+        "PiB": ("pebibyte", "pebibytes"),
+        "b": ("bit", "bits"),
+        "Kb": ("kilobit", "kilobits"), "kb": ("kilobit", "kilobits"),
+        "Mb": ("megabit", "megabits"), "mb": ("megabit", "megabits"),
+        "Gb": ("gigabit", "gigabits"), "gb": ("gigabit", "gigabits"),
+        "Tb": ("terabit", "terabits"), "tb": ("terabit", "terabits"),
+        "Pb": ("petabit", "petabits"), "pb": ("petabit", "petabits"),
+        "Kbps": ("kilobits per second", "kilobits per second"), "kbps": ("kilobits per second", "kilobits per second"),
+        "Mbps": ("megabits per second", "megabits per second"), "mbps": ("megabits per second", "megabits per second"),
+        "Gbps": ("gigabits per second", "gigabits per second"), "gbps": ("gigabits per second", "gigabits per second"),
+        "Tbps": ("terabits per second", "terabits per second"), "tbps": ("terabits per second", "terabits per second"),
+        "Kb/s": ("kilobits per second", "kilobits per second"), "kb/s": ("kilobits per second", "kilobits per second"),
+        "Mb/s": ("megabits per second", "megabits per second"), "mb/s": ("megabits per second", "megabits per second"),
+        "Gb/s": ("gigabits per second", "gigabits per second"), "gb/s": ("gigabits per second", "gigabits per second"),
+        "Tb/s": ("terabits per second", "terabits per second"), "tb/s": ("terabits per second", "terabits per second"),
+        "KBps": ("kilobyte per second", "kilobytes per second"), "kBps": ("kilobyte per second", "kilobytes per second"),
+        "MBps": ("megabyte per second", "megabytes per second"), "mBps": ("megabyte per second", "megabytes per second"),
+        "GBps": ("gigabyte per second", "gigabytes per second"), "gBps": ("gigabyte per second", "gigabytes per second"),
+        "TBps": ("terabyte per second", "terabytes per second"), "tBps": ("terabyte per second", "terabytes per second"),
+        "KB/s": ("kilobyte per second", "kilobytes per second"), "kB/s": ("kilobyte per second", "kilobytes per second"),
+        "MB/s": ("megabyte per second", "megabytes per second"), "mB/s": ("megabyte per second", "megabytes per second"),
+        "GB/s": ("gigabyte per second", "gigabytes per second"), "gB/s": ("gigabyte per second", "gigabytes per second"),
+        "TB/s": ("terabyte per second", "terabytes per second"), "tB/s": ("terabyte per second", "terabytes per second"),
+        # Time
+        "ms": ("millisecond", "milliseconds"),
+        "s": ("second", "seconds"),
+        "sec": ("second", "seconds"),
+        "min": ("minute", "minutes"),
+        "h": ("hour", "hours"), "hr": ("hour", "hours"), "hrs": ("hours", "hours"),
+        "d": ("day", "days"),
+        # Frequency
+        "Hz": ("hertz", "hertz"),
+        "kHz": ("kilohertz", "kilohertz"), "KHz": ("kilohertz", "kilohertz"),
+        "MHz": ("megahertz", "megahertz"), "MHZ": ("megahertz", "megahertz"), "Mhz": ("megahertz", "megahertz"),
+        "GHz": ("gigahertz", "gigahertz"), "GHZ": ("gigahertz", "gigahertz"), "Ghz": ("gigahertz", "gigahertz"),
+        "THz": ("terahertz", "terahertz"),
+        # Distance
+        "nm": ("nanometer", "nanometers"),
+        "μm": ("micrometer", "micrometers"),
+        "mm": ("millimeter", "millimeters"),
+        "cm": ("centimeter", "centimeters"),
+        "km": ("kilometer", "kilometers"), "Km": ("kilometer", "kilometers"), "KM": ("kilometer", "kilometers"),
+        # Weight
+        "mg": ("milligram", "milligrams"),
+        "g": ("gram", "grams"),
+        "kg": ("kilogram", "kilograms"),
+        # Power
+        "mW": ("milliwatt", "milliwatts"),
+        "W": ("watt", "watts"),
+        "kW": ("kilowatt", "kilowatts"), "KW": ("kilowatt", "kilowatts"),
+        "MW": ("megawatt", "megawatts"),
+        # Electrical
+        "mV": ("millivolt", "millivolts"),
+        "V": ("volt", "volts"),
+        "kV": ("kilovolt", "kilovolts"), "KV": ("kilovolt", "kilovolts"),
+        "mA": ("milliampere", "milliamperes"),
+        "mAh": ("milliampere-hour", "milliampere-hours"),
+        "A": ("ampere", "amperes"),
+        # Temperature
+        "°C": ("degree Celsius", "degrees Celsius"),
+        "°F": ("degree Fahrenheit", "degrees Fahrenheit"),
+        "°K": ("kelvin", "kelvin"),
+    }
+
+    _UNIT_KEYS_SORTED = sorted(_UNIT_FORMS.keys(), key=len, reverse=True)
+    _UNIT_PATTERN = re.compile(r'\b(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(' + '|'.join(re.escape(k) for k in _UNIT_KEYS_SORTED) + r')\b')
+
+    @staticmethod
+    def _optimize_units(text: str) -> str:
+        def repl(m):
+            num_str = m.group(1).replace(',', '')
+            unit_key = m.group(2)
+            singular, plural = StreamingSpeechPreprocessor._UNIT_FORMS[unit_key]
+            num_val = float(num_str)
+            unit_word = singular if num_val == 1 else plural
+
+            if '.' in num_str:
+                num_words = StreamingSpeechPreprocessor._phonetize_decimal_str(num_str)
+            else:
+                num_words = StreamingSpeechPreprocessor._phonetize_integer(int(num_str))
+
+            return f"{num_words} {unit_word}"
+
+        # Disambiguate 'm' first while surrounding time units are still in raw form
+        text = StreamingSpeechPreprocessor._optimize_ambiguous_m(text)
+        text = StreamingSpeechPreprocessor._UNIT_PATTERN.sub(repl, text)
+        return text
+
+    _TIME_UNIT_NEARBY = re.compile(r'\b\d+(?:\.\d+)?\s*(?:h|hr|hrs|min|s|sec|ms|d)\b')
+    _TIME_PREP_M = re.compile(r'\b(?:in|after)\s+\d+m\b')
+    _TIME_POST_M = re.compile(r'\b\d+m\s+ago\b')
+    # Match loadavg interval notation: small integer minute values separated by slashes
+    _LOADAVG_M = re.compile(r'\b(?:[1-9]|[1-5]\d)m\s*/\s*(?:[1-9]|[1-5]\d)m(?:\s*/\s*(?:[1-9]|[1-5]\d)m)?\b')
+
+    @staticmethod
+    def _optimize_ambiguous_m(text: str) -> str:
+        """Disambiguate 'm' as meters vs minutes using contextual heuristics."""
+        def repl(m):
+            num_str = m.group(1).replace(',', '')
+
+            # Look for time-context clues in a window around the match
+            pos = m.start()
+            window_start = max(0, pos - 25)
+            window_end = min(len(text), pos + len(m.group(0)) + 25)
+            window = text[window_start:window_end]
+
+            is_minutes = (
+                StreamingSpeechPreprocessor._TIME_UNIT_NEARBY.search(window) is not None
+                or StreamingSpeechPreprocessor._TIME_PREP_M.search(text) is not None
+                or StreamingSpeechPreprocessor._TIME_POST_M.search(text) is not None
+                or StreamingSpeechPreprocessor._LOADAVG_M.search(text) is not None
+            )
+
+            if is_minutes:
+                unit_word = "minute" if float(num_str) == 1 else "minutes"
+                if '.' in num_str:
+                    return f"{StreamingSpeechPreprocessor._phonetize_decimal_str(num_str)} {unit_word}"
+                return f"{StreamingSpeechPreprocessor._phonetize_integer(int(num_str))} {unit_word}"
+
+            # Decimal + m defaults to meters (minutes are rarely written with decimals)
+            if '.' in num_str:
+                unit_word = "meter" if float(num_str) == 1 else "meters"
+                return f"{StreamingSpeechPreprocessor._phonetize_decimal_str(num_str)} {unit_word}"
+
+            unit_word = "meter" if int(num_str) == 1 else "meters"
+            return f"{StreamingSpeechPreprocessor._phonetize_integer(int(num_str))} {unit_word}"
+
+        # Match standalone 'm' not preceded by k/K/c/C (protecting km, cm, mm)
+        return re.sub(r'(?<![kKcC])\b(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*m\b', repl, text)
+
+    CURRENCY_PHONETICS = {"$": "dollar", "€": "euro", "¥": "yen"}
+
+    @staticmethod
+    def _currency_repl(symbol: str, amount_str: str) -> str:
+        currency = StreamingSpeechPreprocessor.CURRENCY_PHONETICS.get(symbol, "unit")
+        subunit = "cent"
+
+        if amount_str.startswith('.'):
+            amount_str = '0' + amount_str
+
+        amount_str = amount_str.replace(',', '')
+
+        if '.' in amount_str:
+            integer_str, frac_str = amount_str.split('.')
+            integer_val = int(integer_str)
+            # Normalize fractional to 2 digits for cents
+            frac_str = (frac_str + '00')[:2]
+            cent_val = int(frac_str)
+        else:
+            integer_val = int(amount_str)
+            cent_val = 0
+
+        if currency == "yen":
+            if cent_val > 0:
+                num_words = StreamingSpeechPreprocessor._phonetize_decimal_str(amount_str)
+                return f"{num_words} yen"
+            num_words = StreamingSpeechPreprocessor._phonetize_integer(integer_val)
+            return f"{num_words} yen"
+
+        parts = []
+        if integer_val > 0:
+            curr_word = currency if integer_val == 1 else f"{currency}s"
+            parts.append(f"{StreamingSpeechPreprocessor._phonetize_integer(integer_val)} {curr_word}")
+
+        if cent_val > 0:
+            cent_word = subunit if cent_val == 1 else f"{subunit}s"
+            parts.append(f"{StreamingSpeechPreprocessor._phonetize_integer(cent_val)} {cent_word}")
+
+        if not parts:
+            return f"zero {currency}s"
+
+        if len(parts) == 2:
+            return f"{parts[0]} and {parts[1]}"
+        return parts[0]
+
+    @staticmethod
+    def _optimize_currency(text: str) -> str:
+        # Symbol before amount: $5, $ 5.10, $.50, $1,234.56
+        text = re.sub(
+            r'([$€¥])\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)',
+            lambda m: StreamingSpeechPreprocessor._currency_repl(m.group(1), m.group(2)),
+            text
+        )
+        # Symbol after amount: 5$, 5.10 €, 1,234.56 €
+        text = re.sub(
+            r'(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*([$€¥])',
+            lambda m: StreamingSpeechPreprocessor._currency_repl(m.group(2), m.group(1)),
+            text
+        )
+        return text
 
     @staticmethod
     def _optimize_dots(text: str) -> str:
@@ -272,21 +602,21 @@ class StreamingSpeechPreprocessor:
         abbrev_pattern = (
             r'\b(?:e\.g\.|i\.e\.|vs\.|etc\.|et\s+al\.|fig\.|no\.|dr\.|mr\.|mrs\.|ms\.|sr\.|jr\.|'
             r'pp\.|vol\.|vols\.|inc\.|ltd\.|corp\.|co\.|llc\.|d\.c\.|u\.s\.a\.|u\.s\.|u\.k\.|'
-            r'a\.m\.|p\.m\.|ph\.d\.|b\.a\.|m\.a\.|m\.d\.|j\.d\.)(?!\w)'
+            r'a\.m\.|p\.m\.|ph\.d\.|b\.a\.|m\.a\.|m\.d\.|j\.d\.|p\.s\.|ps\.|p\.p\.s\.|pps\.)(?!\w)'
         )
         text = re.sub(abbrev_pattern, protect, text, flags=re.IGNORECASE)
 
         # version X.Y.Z
         text = re.sub(
             r'(?i)\b(version\s+)(\d+(?:\.\d+)+)\b',
-            lambda m: m.group(1) + m.group(2).replace('.', ' dot '),
+            lambda m: m.group(1) + StreamingSpeechPreprocessor._phonetize_version(m.group(2)),
             text
         )
 
         # vX.Y.Z
         text = re.sub(
             r'(?i)\b(v)(\d+(?:\.\d+)+)\b',
-            lambda m: m.group(1) + ' ' + m.group(2).replace('.', ' dot '),
+            lambda m: m.group(1) + ' ' + StreamingSpeechPreprocessor._phonetize_version(m.group(2)),
             text
         )
 
@@ -338,6 +668,10 @@ VARIOUS_PHONETICS = {
     " tsp ": " teaspoon ",
     " ~": " approximately",
     "% ": " percent ",
+    " → ": " to ",
+    " ← ": " from ",
+    ":": ".",
+    "loadavg": "load average",
 }
 
 ACRONYM_PHONETICS = {
@@ -535,6 +869,7 @@ ACRONYM_PHONETICS = {
     "PPP": "P P P",
     "PPT": "P P T",
     "PS/2": "P S two",
+    "PS/two": "P S two",
     "PSU": "P S U",
     "PTSD": "P T S D",
     "QLED": "Q-led",
@@ -577,7 +912,7 @@ ACRONYM_PHONETICS = {
     "SSID": "S S I D",
     "SSO": "S SO",
     "SSL": "S SL",
-    "SSD": "S SD",
+    "SSD": "solid state drive",
     "SST": "S S T",
     "STP": "ess tee pee",
     "SVG": "ess vee gee",
@@ -649,5 +984,9 @@ ACRONYM_PHONETICS = {
     "stdin": "standard in",
     "stdout": "standard out",
     "ffmpeg": "eff eff empeg",
+    "IOPS": "eye ops",
+    "x86_64": "ex eighty-six sixty-four",
+    "IPv6": "eye pee vee six",
+    "802.11": "eight oh two dot eleven",
     # "JSON": "jay-son",
 }

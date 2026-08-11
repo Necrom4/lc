@@ -139,6 +139,7 @@ class Config:
                 if not model_data.get("speed",                  False): model_data["speed"]                  = 1.0
                 if not model_data.get("voice_language",         False): model_data["voice_language"]         = "en"
                 if not model_data.get("voice_format",           False): model_data["voice_format"]           = "opus"
+                if not model_data.get("voice_gain",             False): model_data["voice_gain"]             = 0.0
                 if not model_data.get("transcription_url",      False): model_data["transcription_url"]      = None
                 if not model_data.get("transcription_model",    False): model_data["transcription_model"]    = None
                 if not model_data.get("transcription_language", False): model_data["transcription_language"] = "en"
@@ -274,6 +275,7 @@ speech_model = string
 voice = string
 autospeak = boolean
 speed = float
+voice_gain = float
 voice_format = string
 voice_language = string
 transcription_url = string
@@ -351,6 +353,7 @@ DEFAULT_CONFIG = """
     voice = default
     autospeak = yes
     speed = 1.0
+    voice_gain = 0.0
     voice_format = opus
     voice_language = en
 

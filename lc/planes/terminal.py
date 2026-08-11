@@ -53,6 +53,7 @@ class TTYRenderer:
         self._tts             = session.config.display.get("tts", False)             and self.mode == "tty"
         self._stt             = session.config.display.get("stt", False)             and self.mode == "tty"
         self._autospeak       = False
+        self._voice_gain      = 0.0
 
         if self._tts: self._init_speech()
 
@@ -154,6 +155,14 @@ class TTYRenderer:
         elif command.lower().startswith("autospeak"):
             if self._autospeak: print("Autospeak is enabled\n")
             else:               print("Autospeak is disabled\n")
+
+        elif command.lower().startswith("gain"):
+            comps = command.split(" ")
+            if len(comps) < 2: print(f"Current gain: {round(self._voice_gain, 1)} dB")
+            else:
+                try: self._voice_gain = float(comps[1])
+                except: print(f"Invalid gain \"{comps[1]}\" provided")
+                print(f"Voice gain set to {round(self._voice_gain, 1)} dB")
 
         elif command.lower().startswith("silence"):
             if self._audio_playing and self._active_player:
@@ -372,6 +381,7 @@ class TTYRenderer:
             speech_url = model_cfg.get("speech_url")
             speech_model = model_cfg.get("speech_model")
             self._autospeak = model_cfg.get("autospeak", True)
+            self._voice_gain = model_cfg.get("voice_gain", 0.0)
             if not speech_url or not speech_model:
                 RNS.log("TTS enabled but speech_url or speech_model not configured, disabling TTS", RNS.LOG_WARNING)
                 print("TTS enabled but speech_url or speech_model not configured, disabling TTS\n")
@@ -641,7 +651,7 @@ class TTYRenderer:
 
             try:
                 self._audio_playing = True
-                player = FilePlayer(path)
+                player = FilePlayer(path, gain=self._voice_gain)
                 self._active_player = player
                 player.release_on_finish = True; player.start()
                 while player.running:

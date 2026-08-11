@@ -1,5 +1,9 @@
 import os
 import sys
+
+# Import from the source tree, not a potentially stale installation
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
 from lc.planes import TTYRenderer
 from lc.rendering.speech import StreamingSpeechPreprocessor
 
