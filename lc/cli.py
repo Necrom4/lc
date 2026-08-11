@@ -29,6 +29,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("-I", "--session-id", type=str, metavar="ID", help="Resume specific session by ID or name")
     parser.add_argument("-n", "--name", type=str, metavar="NAME", help="Name for new session (for easy reference later)")
     parser.add_argument("-m", "--model", type=str, metavar="NAME", help="Use named model configuration from config")
+    parser.add_argument("--speak", nargs="?", const="-", metavar="PATH", help="Synthesize speech from text file or stdin")
     parser.add_argument("-R", "--rebuild", action="store_true", help="Rebuild system prompt on resume (invalidates KV-cache, loads new skills, etc.)")
     parser.add_argument("-l", "--sessions", action="store_true", help="List available sessions and exit")
     parser.add_argument("-S", "--inspect", type=str, metavar="ID|PATH", help="Inspect session by ID/name or path to msgpack file")
@@ -711,6 +712,50 @@ def data_path(filename: str) -> Path:
     pkg = __package__ if __package__ else 'lc'
     return importlib_resources.files(pkg).joinpath('data', filename)
 
+def speak(config: Config, source: str, model_override: Optional[str] = None) -> int:
+    try:
+        if source == "-":
+            if sys.stdin.isatty():
+                print("Error: No input provided for speech synthesis", file=sys.stderr)
+                return 1
+            text = sys.stdin.read()
+        else:
+            path = Path(source).expanduser().resolve()
+            if not path.exists():
+                print(f"Error: File not found: {source}", file=sys.stderr)
+                return 1
+            
+            try: text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                print(f"Error: File does not appear to be valid text: {source}", file=sys.stderr)
+                return 1
+        
+        text = text.strip()
+        if not text:
+            if sys.stdout.isatty(): print("No text to speak.", file=sys.stderr)
+            return 1
+        
+        session = Session.create(config=config, model_override=model_override)
+        session.control_plane = TTYRenderer(session=session, render_markdown=False)
+        if not session.control_plane.speech_enabled: session.control_plane.enable_speech()
+        
+        if not session.control_plane.speech_enabled:
+            print("Error: Speech synthesis is not available. Check speech_url and speech_model configuration.", file=sys.stderr)
+            return 1
+        
+        try:
+            success = session.control_plane.speak_text(text)
+            return 0 if success else 1
+        finally: session.control_plane.cleanup()
+        
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
+
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
 def main() -> int:
     parser      = create_argument_parser()
     args        = parser.parse_args()
@@ -755,6 +800,9 @@ def main() -> int:
             # Handle follow mode (streaming)
             if args.follow: return follow_session(config, args.inspect, verbose=args.verbose)
             else:           return inspect_session(config, args.inspect, verbose=args.verbose)
+
+        # Handle speak mode
+        if args.speak: return speak(config, args.speak, model_override=args.model)
 
         stream_output = config.display.get("stream_output", True)
         

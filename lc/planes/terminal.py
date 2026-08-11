@@ -70,6 +70,7 @@ class TTYRenderer:
         self._audio_playing = False
         self._active_player = None
         self._speech_turn_cache = []
+        self._speech_error = False
 
         self._md_formatter: Optional[MarkdownFormatter] = None
         self._md_streamer: Optional[StreamingMarkdownRenderer] = None
@@ -599,6 +600,32 @@ class TTYRenderer:
                 self._speech_queue.put(block)
             self._speech_buffer = ""
 
+    def speak_text(self, text: str) -> bool:
+        if not self._tts:
+            self.enable_speech()
+            if not self._tts: return False
+        
+        self._speech_silenced = False
+        self._force_play = True
+        self._speech_turn_cache = []
+        self._speech_error = False
+        
+        self.speech_enqueue(text)
+        self.speech_finalize()
+        
+        if self._is_tty(): self.write(f"{self.SYSTEM_ICON} {self.THINKING_ICON} Synthesizing speech...", end="")
+        
+        stable_count = 0
+        while stable_count < 5:
+            if (self._speech_queue.empty() and not self._speech_synth_active.is_set() and
+                self._speech_audio_queue.empty() and not self._audio_playing):
+                stable_count += 1
+            else: stable_count = 0
+            time.sleep(0.05)
+        
+        if self._is_tty(): self.write(f"\r{self.CLEAR_LINE}{self.SYSTEM_ICON} {self.DONE_THINKING_ICON} Done\n")
+        return not self._speech_error
+
     def speech_dispatch(self, block: str, warmup: bool = False) -> None:
         if not self._tts: return
         with self._speech_dispatch_lock:
@@ -617,8 +644,12 @@ class TTYRenderer:
                         if (self._autospeak or self._force_play) and not self._speech_silenced:
                             self._speech_audio_queue.put(path)
                 
-                else: RNS.log(f"Speech synthesis failed: {result.get('error')}", RNS.LOG_ERROR)
-            except Exception as e: RNS.log(f"Speech dispatch error: {e}", RNS.LOG_ERROR)
+                else:
+                    RNS.log(f"Speech synthesis failed: {result.get('error')}", RNS.LOG_ERROR)
+                    self._speech_error = True
+            except Exception as e:
+                RNS.log(f"Speech dispatch error: {e}", RNS.LOG_ERROR)
+                self._speech_error = True
 
     def _get_speech_backend(self):
         if self._speech_backend is None: self._speech_backend = self.session._create_model_backend()
@@ -629,14 +660,18 @@ class TTYRenderer:
             block = self._speech_queue.get()
             self._speech_synth_active.set()
             try: self.speech_dispatch(block)
-            except Exception as e: RNS.log(f"Speech synthesis thread error: {e}", RNS.LOG_ERROR)
+            except Exception as e:
+                RNS.log(f"Speech synthesis thread error: {e}", RNS.LOG_ERROR)
+                self._speech_error = True
             self._speech_synth_active.clear()
 
     def _speech_play_loop(self) -> None:
         while self._tts:
             path = self._speech_audio_queue.get()
             try: self._play_audio(path)
-            except Exception as e: RNS.log(f"Audio playback error: {e}", RNS.LOG_ERROR)
+            except Exception as e:
+                RNS.log(f"Audio playback error: {e}", RNS.LOG_ERROR)
+                self._speech_error = True
             finally:
                 try: os.unlink(path)
                 except Exception as e: RNS.log(f"Could not remove temporary audio file at {path}: {e}", RNS.LOG_ERROR)
