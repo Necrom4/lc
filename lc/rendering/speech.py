@@ -664,6 +664,7 @@ VARIOUS_PHONETICS = {
     " et al.": " and others",
     " Et al.": " and others",
     " ./": " ",
+    " / ": " slash ",
     " tbsp ": " tablespoon ",
     " tsp ": " teaspoon ",
     " ~": " approximately",
@@ -988,5 +989,7 @@ ACRONYM_PHONETICS = {
     "x86_64": "ex eighty-six sixty-four",
     "IPv6": "eye pee vee six",
     "802.11": "eight oh two dot eleven",
+    "CEST": "central european standard time",
+    "DST": "daylight savings time",
     # "JSON": "jay-son",
 }
