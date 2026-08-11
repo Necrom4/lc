@@ -531,8 +531,13 @@ class Session:
 
     def _handle_direct_audio(self, audio_base64: str, gate_level: Optional[int] = None) -> None:
         try:
-            self.conversation.append( {"role": "user", "content": [ {"type": "text", "text": "[Direct voice/audio input]"},
-                                                                    {"type": "input_audio", "input_audio": {"data": audio_base64}} ] })
+            target_model = self.model_override
+            model_config = self.config.get_model_config(target_model)
+            if not model_config.get("audio", False):
+                self.conversation.append( {"role": "user", "content": [ {"type": "text", "text": "[Direct voice/audio input]\nUnsupported modality, no data available"} ] })
+            else:
+                self.conversation.append( {"role": "user", "content": [ {"type": "text", "text": "[Direct voice/audio input]"},
+                                                                        {"type": "input_audio", "input_audio": {"data": audio_base64}} ] })
             shifted, shift_msg = self._check_and_shift_context()
             if shifted: RNS.log(f"Context shift performed: {shift_msg}", RNS.LOG_INFO)
 
