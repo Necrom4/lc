@@ -433,6 +433,7 @@ Set `tts = yes` in your `[display]` section (in truth, "display" has become some
     speed = 1.0
     voice_format = opus
     voice_language = en
+    voice_gain = 0.0 # In dB
 ```
 
 **Speech-to-Text**
