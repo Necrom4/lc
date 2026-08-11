@@ -246,7 +246,6 @@ class StreamingSpeechPreprocessor:
         # Dashes and ellipsis
         text = text.replace(" — ", ", ")
         text = text.replace("—", ", ")
-        text = text.replace("–", " ")
         text = text.replace("…", ", ")
         text = text.replace('->', ' to ')
         text = text.replace('<-', ' from ')
@@ -265,6 +264,8 @@ class StreamingSpeechPreprocessor:
 
         # Dot optimization last
         text = StreamingSpeechPreprocessor._optimize_dots(text)
+
+        text = text.replace("–", ", ")
 
         return text.strip()
 
@@ -649,6 +650,41 @@ class StreamingSpeechPreprocessor:
             text,
             flags=re.IGNORECASE
         )
+
+        # Day range in Month Year: 16–25 December 1989
+        text = re.sub(
+            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s*[-–]\s*(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            lambda m: (
+                f"{StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(1)))} to "
+                f"{StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(2)))} of "
+                f"{m.group(3).title()}, {StreamingSpeechPreprocessor._phonetize_year(int(m.group(4)))}"
+            ),
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # Day Month to Month Year: 10 November–December 1989
+        text = re.sub(
+            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            lambda m: (
+                f"{m.group(2).title()} {StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(1)))} to "
+                f"{m.group(3).title()}, {StreamingSpeechPreprocessor._phonetize_year(int(m.group(4)))}"
+            ),
+            text,
+            flags=re.IGNORECASE
+        )
+
+        # Month to Month Year: September–October 1989
+        text = re.sub(
+            rf'\b({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            lambda m: (
+                f"{m.group(1).title()} to {m.group(2).title()}, "
+                f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(3)))}"
+            ),
+            text,
+            flags=re.IGNORECASE
+        )
+
         # Full dates: Month Day, Year (with optional weekday)
         text = re.sub(
             rf'\b(?:({StreamingSpeechPreprocessor._WEEKDAY_PATTERN})[,]?\s+)?({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{3,4}})\b',
@@ -677,13 +713,38 @@ class StreamingSpeechPreprocessor:
             text,
             flags=re.IGNORECASE
         )
+
+        # Abbreviated ranges like 1982-83
+        text = re.sub(
+            r'(?<!\d)(\d{4})\s*[-–—/]\s*(\d{2})\b(?!\d)(?!\s*[,.]\d)',
+            lambda m: (
+                f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(1)))} "
+                f"to {StreamingSpeechPreprocessor._phonetize_year(int(str(m.group(1))[:2] + m.group(2)))}"
+            ),
+            text
+        )
+
+        # Standalone year ranges (e.g., 1982-2012, 1982–2012)
+        text = re.sub(
+            r'\b(\d{4})\s*[-–—]\s*(\d{4})\b',
+            lambda m: f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(1)))} to {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
+            text
+        )
+
         # Contextual years (prepositions that strongly imply year meaning)
         text = re.sub(
-            r'\b(in|from|to|during|until|since|around|about|circa|by|before|after)\s+(\d{1,4})\b(?!\s*[,.]\d)',
+            r'\b(in|from|to|during|until|since|around|about|circa|by|before|after|across|of|the)\s+(\d{1,4})\b(?!\s*[,.]\d)',
             lambda m: f"{m.group(1)} {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
             text,
             flags=re.IGNORECASE
         )
+        text = re.sub(
+            r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,4})\b(?!\s*[,.]\d)',
+            lambda m: f"{m.group(1)} {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
+            text,
+            flags=re.IGNORECASE
+        )
+        
         # Standalone 24-hour times
         text = re.sub(
             r'\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b',
@@ -1343,5 +1404,6 @@ ACRONYM_PHONETICS = {
     "802.11": "eight oh two dot eleven",
     "CEST": "central european standard time",
     "DST": "daylight savings time",
+    "USSR": "you-ess S R",
     # "JSON": "jay-son",
 }
