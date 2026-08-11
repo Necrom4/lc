@@ -256,8 +256,9 @@ class StreamingSpeechPreprocessor:
         text = text.replace("\t", " ")
         text = re.sub(r" +", " ", text)
 
-        # Composite phonetization (order-critical: currency/units before decimals/numbers/dots)
+        # Composite phonetization (order-critical: currency/dates/units before decimals/numbers/dots)
         text = StreamingSpeechPreprocessor._optimize_currency(text)
+        text = StreamingSpeechPreprocessor._optimize_dates_times(text)
         text = StreamingSpeechPreprocessor._optimize_units(text)
         text = StreamingSpeechPreprocessor._optimize_decimals(text)
         text = StreamingSpeechPreprocessor._optimize_numbers(text)
@@ -272,6 +273,31 @@ class StreamingSpeechPreprocessor:
              "seventeen", "eighteen", "nineteen"]
     _TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
     _SCALE = [("", ""), ("thousand", "thousand"), ("million", "million"), ("billion", "billion")]
+
+    _MONTH_MAP = {
+        "january": 1, "february": 2, "march": 3, "april": 4,
+        "may": 5, "june": 6, "july": 7, "august": 8,
+        "september": 9, "october": 10, "november": 11, "december": 12,
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+        "jun": 6, "jul": 7, "aug": 8,
+        "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+    }
+    _MONTH_NAMES = {
+        1: "January", 2: "February", 3: "March", 4: "April",
+        5: "May", 6: "June", 7: "July", 8: "August",
+        9: "September", 10: "October", 11: "November", 12: "December",
+    }
+    _MONTH_PATTERN = "|".join(_MONTH_MAP.keys())
+    _WEEKDAY_PATTERN = "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun"
+    _ORDINAL_MAP = {
+        1: "first", 2: "second", 3: "third", 5: "fifth",
+        8: "eighth", 9: "ninth", 12: "twelfth",
+    }
+    _SHORT_DECADE_NAMES = {
+        0: "noughties", 1: "tens", 2: "twenties", 3: "thirties",
+        4: "forties", 5: "fifties", 6: "sixties", 7: "seventies",
+        8: "eighties", 9: "nineties",
+    }
 
     @staticmethod
     def _phonetize_integer(number: int) -> str:
@@ -345,6 +371,332 @@ class StreamingSpeechPreprocessor:
         parts = version_str.replace('.', ' dot ').split(' dot ')
         phonetic_parts = [StreamingSpeechPreprocessor._phonetize_integer(int(p)) for p in parts]
         return ' dot '.join(phonetic_parts)
+
+    @staticmethod
+    def _phonetize_year(year: int) -> str:
+        """Phonetize a year number with appropriate century handling."""
+        if year < 1000 or year >= 10000:
+            return StreamingSpeechPreprocessor._phonetize_integer(year)
+        if year == 1000:
+            return "one thousand"
+        if year == 2000:
+            return "two thousand"
+        if 2001 <= year <= 2009:
+            remainder = StreamingSpeechPreprocessor._phonetize_integer(year % 100)
+            return f"two thousand and {remainder}"
+        century = year // 100
+        remainder = year % 100
+        century_words = StreamingSpeechPreprocessor._phonetize_integer(century)
+        if remainder == 0:
+            return f"{century_words} hundred"
+        if remainder < 10:
+            rem_words = StreamingSpeechPreprocessor._phonetize_integer(remainder)
+            return f"{century_words} oh-{rem_words}"
+        rem_words = StreamingSpeechPreprocessor._phonetize_integer(remainder)
+        return f"{century_words} {rem_words}"
+
+    @staticmethod
+    def _ordinal_to_words(n: int) -> str:
+        """Convert an integer 1-99+ to its ordinal word form."""
+        if n in StreamingSpeechPreprocessor._ORDINAL_MAP:
+            return StreamingSpeechPreprocessor._ORDINAL_MAP[n]
+        if n < 20:
+            cardinal = StreamingSpeechPreprocessor._phonetize_integer(n)
+            if cardinal.endswith("teen"):
+                return cardinal[:-4] + "teenth"
+            return cardinal + "th"
+        if n < 100:
+            tens = (n // 10) * 10
+            rem = n % 10
+            if rem == 0:
+                tens_card = StreamingSpeechPreprocessor._phonetize_integer(tens)
+                if tens_card.endswith("y"):
+                    return tens_card[:-1] + "ieth"
+                return tens_card + "th"
+            return f"{StreamingSpeechPreprocessor._phonetize_integer(tens)}-{StreamingSpeechPreprocessor._ordinal_to_words(rem)}"
+        # 100+ fallback: best-effort for larger ordinals (rare in dates)
+        cardinal = StreamingSpeechPreprocessor._phonetize_integer(n)
+        if "hundred and " in cardinal:
+            prefix, _, last_word = cardinal.rpartition("hundred and ")
+            last_word_clean = last_word.replace("-", "").replace(" ", "")
+            try:
+                last_num = int(last_word_clean)
+                return f"{prefix}hundred and {StreamingSpeechPreprocessor._ordinal_to_words(last_num)}"
+            except ValueError:
+                pass
+        if cardinal.endswith("hundred"):
+            return cardinal + "th"
+        return cardinal + "th"
+
+    @staticmethod
+    def _phonetize_time(hour: int, minute: int, second=None, formal: bool = True) -> str:
+        """Phonetize a time value."""
+        hour_words = StreamingSpeechPreprocessor._phonetize_integer(hour)
+        if formal:
+            minute_words = StreamingSpeechPreprocessor._phonetize_integer(minute)
+            if second is not None:
+                second_words = StreamingSpeechPreprocessor._phonetize_integer(second)
+                if second == 0 and minute == 0:
+                    return f"{hour_words} hours"
+                if second == 0:
+                    return f"{hour_words} hours and {minute_words} minutes"
+                return f"{hour_words} hours, {minute_words} minutes and {second_words} seconds"
+            if minute == 0:
+                return f"{hour_words} hours"
+            return f"{hour_words} hours and {minute_words} minutes"
+        # Informal / paired format (used in datetimes)
+        minute_words = StreamingSpeechPreprocessor._phonetize_integer(minute)
+        if minute < 10:
+            minute_words = f"oh-{minute_words}"
+        if second is not None:
+            second_words = StreamingSpeechPreprocessor._phonetize_integer(second)
+            if second < 10:
+                second_words = f"oh-{second_words}"
+            return f"{hour_words} {minute_words} {second_words}"
+        return f"{hour_words} {minute_words}"
+
+    @staticmethod
+    def _repl_iso_datetime(m) -> str:
+        year = int(m.group(1)); month = int(m.group(2)); day = int(m.group(3))
+        hour = int(m.group(4)); minute = int(m.group(5)); second = int(m.group(6))
+        month_name = StreamingSpeechPreprocessor._MONTH_NAMES[month]
+        day_ord = StreamingSpeechPreprocessor._ordinal_to_words(day)
+        year_words = StreamingSpeechPreprocessor._phonetize_year(year)
+        time_words = StreamingSpeechPreprocessor._phonetize_time(hour, minute, second, formal=False)
+        return f"{month_name} {day_ord}, {year_words}, {time_words}"
+
+    @staticmethod
+    def _repl_iso_date(m) -> str:
+        year = int(m.group(1)); month = int(m.group(2)); day = int(m.group(3))
+        month_name = StreamingSpeechPreprocessor._MONTH_NAMES[month]
+        day_ord = StreamingSpeechPreprocessor._ordinal_to_words(day)
+        year_words = StreamingSpeechPreprocessor._phonetize_year(year)
+        return f"{month_name} {day_ord}, {year_words}"
+
+    @staticmethod
+    def _repl_date_mdy(m) -> str:
+        month = StreamingSpeechPreprocessor._MONTH_MAP[m.group(2).lower()]
+        day = int(m.group(3))
+        year = int(m.group(4))
+        month_name = StreamingSpeechPreprocessor._MONTH_NAMES[month]
+        day_ord = StreamingSpeechPreprocessor._ordinal_to_words(day)
+        year_words = StreamingSpeechPreprocessor._phonetize_year(year)
+        return f"{month_name} {day_ord}, {year_words}"
+
+    @staticmethod
+    def _repl_date_dmy(m) -> str:
+        day = int(m.group(2))
+        month = StreamingSpeechPreprocessor._MONTH_MAP[m.group(3).lower()]
+        year = int(m.group(4))
+        month_name = StreamingSpeechPreprocessor._MONTH_NAMES[month]
+        day_ord = StreamingSpeechPreprocessor._ordinal_to_words(day)
+        year_words = StreamingSpeechPreprocessor._phonetize_year(year)
+        return f"{month_name} {day_ord}, {year_words}"
+
+    @staticmethod
+    def _repl_date_mdy_no_year(m) -> str:
+        month = StreamingSpeechPreprocessor._MONTH_MAP[m.group(1).lower()]
+        day = int(m.group(2))
+        month_name = StreamingSpeechPreprocessor._MONTH_NAMES[month]
+        day_ord = StreamingSpeechPreprocessor._ordinal_to_words(day)
+        return f"{month_name} {day_ord}"
+
+    @staticmethod
+    def _repl_date_dmy_no_year(m) -> str:
+        day = int(m.group(1))
+        month = StreamingSpeechPreprocessor._MONTH_MAP[m.group(2).lower()]
+        month_name = StreamingSpeechPreprocessor._MONTH_NAMES[month]
+        day_ord = StreamingSpeechPreprocessor._ordinal_to_words(day)
+        return f"{month_name} {day_ord}"
+
+    @staticmethod
+    def _repl_decade(year: int) -> str:
+        century = year // 100
+        tens = (year // 10) % 10
+        century_words = StreamingSpeechPreprocessor._phonetize_integer(century)
+        decade_names = {
+            0: "zeros", 1: "tens", 2: "twenties", 3: "thirties",
+            4: "forties", 5: "fifties", 6: "sixties", 7: "seventies",
+            8: "eighties", 9: "nineties",
+        }
+        if tens == 0:
+            if century == 20:
+                return "two thousands"
+            return f"{century_words} hundreds"
+        return f"{century_words} {decade_names[tens]}"
+
+    @staticmethod
+    def _repl_short_decade(decade: int) -> str:
+        word = StreamingSpeechPreprocessor._SHORT_DECADE_NAMES.get(decade, f"{decade}s")
+        return f"the {word}"
+
+    @staticmethod
+    def _repl_era_year(era: str, year: int, era_first: bool = False) -> str:
+        year_words = StreamingSpeechPreprocessor._phonetize_year(year)
+        era_words = {"AD": "A D", "CE": "C E", "BC": "B C", "BCE": "B C E"}.get(era, era)
+        if era_first:
+            return f"{era_words} {year_words}"
+        return f"{year_words} {era_words}"
+
+    @staticmethod
+    def _repl_time(m) -> str:
+        hour = int(m.group(1)); minute = int(m.group(2))
+        second = m.group(3)
+        if second is not None:
+            return StreamingSpeechPreprocessor._phonetize_time(hour, minute, int(second), formal=True)
+        return StreamingSpeechPreprocessor._phonetize_time(hour, minute, formal=True)
+
+    @staticmethod
+    def _repl_time_12h(m) -> str:
+        hour = int(m.group(1)); minute = int(m.group(2))
+        period = m.group(3).upper().replace(".", "")
+        hour_words = StreamingSpeechPreprocessor._phonetize_integer(hour)
+        minute_words = StreamingSpeechPreprocessor._phonetize_integer(minute)
+        period_words = "A M" if period == "AM" else "P M"
+        if minute == 0:
+            return f"{hour_words} {period_words}"
+        return f"{hour_words} {minute_words} {period_words}"
+
+    @staticmethod
+    def _repl_quarter_or_half(m) -> str:
+        prefix = m.group(1).upper()
+        num = int(m.group(2))
+        year = int(m.group(3))
+        year_words = StreamingSpeechPreprocessor._phonetize_year(year)
+        ord_word = StreamingSpeechPreprocessor._ordinal_to_words(num)
+        if prefix == "Q":
+            return f"{ord_word} quarter {year_words}"
+        elif prefix == "H":
+            return f"{ord_word} half {year_words}"
+        return m.group(0)
+
+    @staticmethod
+    def _optimize_dates_times(text: str) -> str:
+        """Pre-process dates, times, decades, ordinals and era-marked years for TTS."""
+        # ISO datetime (must precede ISO date)
+        text = re.sub(
+            r'\b(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})\b',
+            lambda m: StreamingSpeechPreprocessor._repl_iso_datetime(m),
+            text
+        )
+        # ISO date
+        text = re.sub(
+            r'\b(\d{4})-(\d{2})-(\d{2})\b',
+            lambda m: StreamingSpeechPreprocessor._repl_iso_date(m),
+            text
+        )
+        # 12-hour time with AM/PM
+        text = re.sub(
+            r'\b(\d{1,2}):(\d{2})\s*(AM|PM|a\.m\.|p\.m\.)',
+            lambda m: StreamingSpeechPreprocessor._repl_time_12h(m),
+            text,
+            flags=re.IGNORECASE
+        )
+        # Year ranges
+        text = re.sub(
+            r'\b(\d{4})\s*[-–]\s*(\d{4})\b',
+            lambda m: f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(1)))} to {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
+            text
+        )
+        # Prefixed decades (mid-, early-, late-)
+        text = re.sub(
+            r'\b(mid-|early-|late-)(\d{4})s\b',
+            lambda m: f"{m.group(1)}{StreamingSpeechPreprocessor._repl_decade(int(m.group(2)))}",
+            text
+        )
+        # Short decades (the '50s, the 50s)
+        text = re.sub(
+            r"\bthe\s+['\"]?(\d)0s\b",
+            lambda m: StreamingSpeechPreprocessor._repl_short_decade(int(m.group(1))),
+            text
+        )
+        # Bare decades (1980s)
+        text = re.sub(
+            r'\b(\d{4})s\b',
+            lambda m: StreamingSpeechPreprocessor._repl_decade(int(m.group(1))),
+            text
+        )
+        # Era-marked years (number first)
+        text = re.sub(
+            r'\b(\d{1,4})\s*(AD|CE|BCE|BC)\b',
+            lambda m: StreamingSpeechPreprocessor._repl_era_year(m.group(2).upper(), int(m.group(1))),
+            text,
+            flags=re.IGNORECASE
+        )
+        # Era-marked years (era first)
+        text = re.sub(
+            r'\b(AD|CE|BCE|BC)\s*(\d{1,4})\b(?!\s*[,.]\d)',
+            lambda m: StreamingSpeechPreprocessor._repl_era_year(m.group(1).upper(), int(m.group(2)), era_first=True),
+            text,
+            flags=re.IGNORECASE
+        )
+        # Fiscal years
+        text = re.sub(
+            r'\b(FY|fy)(\d{4})\b',
+            lambda m: f"fiscal year {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
+            text
+        )
+        # Quarter / Half years
+        text = re.sub(
+            r'\b([QHqh])([1-4])\s+(\d{4})\b',
+            lambda m: StreamingSpeechPreprocessor._repl_quarter_or_half(m),
+            text
+        )
+        # Circa years
+        text = re.sub(
+            r'\b(ca\.?|c\.)\s+(\d{1,4})\b(?!\s*[,.]\d)',
+            lambda m: f"circa {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
+            text,
+            flags=re.IGNORECASE
+        )
+        # Full dates: Month Day, Year (with optional weekday)
+        text = re.sub(
+            rf'\b(?:({StreamingSpeechPreprocessor._WEEKDAY_PATTERN})[,]?\s+)?({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{3,4}})\b',
+            lambda m: StreamingSpeechPreprocessor._repl_date_mdy(m),
+            text,
+            flags=re.IGNORECASE
+        )
+        # Full dates: Day Month Year (with optional weekday)
+        text = re.sub(
+            rf'\b(?:({StreamingSpeechPreprocessor._WEEKDAY_PATTERN})[,]?\s+)?(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            lambda m: StreamingSpeechPreprocessor._repl_date_dmy(m),
+            text,
+            flags=re.IGNORECASE
+        )
+        # Month Day (no year)
+        text = re.sub(
+            rf'\b({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?!\s*,?\s*\d{{3,4}})',
+            lambda m: StreamingSpeechPreprocessor._repl_date_mdy_no_year(m),
+            text,
+            flags=re.IGNORECASE
+        )
+        # Day Month (no year)
+        text = re.sub(
+            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\b(?!\s*,?\s*\d{{3,4}})',
+            lambda m: StreamingSpeechPreprocessor._repl_date_dmy_no_year(m),
+            text,
+            flags=re.IGNORECASE
+        )
+        # Contextual years (prepositions that strongly imply year meaning)
+        text = re.sub(
+            r'\b(in|from|to|during|until|since|around|about|circa|by|before|after)\s+(\d{1,4})\b(?!\s*[,.]\d)',
+            lambda m: f"{m.group(1)} {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
+            text,
+            flags=re.IGNORECASE
+        )
+        # Standalone 24-hour times
+        text = re.sub(
+            r'\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b',
+            lambda m: StreamingSpeechPreprocessor._repl_time(m),
+            text
+        )
+        # Standalone ordinals
+        text = re.sub(
+            r'\b(\d{1,2})(?:st|nd|rd|th)\b',
+            lambda m: StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(1))),
+            text
+        )
+        return text
 
     @staticmethod
     def _optimize_decimals(text: str) -> str:
