@@ -339,9 +339,11 @@ class StreamingSpeechPreprocessor:
         text = text.replace("\t", " ")
         text = re.sub(r" +", " ", text)
 
-        # Composite phonetization (order-critical: currency/dates/units before decimals/numbers/dots)
+        # Composite phonetization (order-critical: currency/dates/technical/units
+        # before decimals/numbers/dots)
         text = StreamingSpeechPreprocessor._optimize_currency(text)
         text = StreamingSpeechPreprocessor._optimize_dates_times(text)
+        text = StreamingSpeechPreprocessor._optimize_technical(text)
         text = StreamingSpeechPreprocessor._optimize_units(text)
         text = StreamingSpeechPreprocessor._optimize_decimals(text)
         text = StreamingSpeechPreprocessor._optimize_numbers(text)
@@ -672,6 +674,19 @@ class StreamingSpeechPreprocessor:
             lambda m: StreamingSpeechPreprocessor._repl_iso_date(m),
             text
         )
+        # Time ranges: 10:00–10:30, 9:00 AM–10:00 AM (must precede the
+        # individual time rules so each side is phonetized separately)
+        text = re.sub(
+            r'\b(\d{1,2}):(\d{2})\s*([AP]\.?M\.?)?\s*[-–—]\s*(\d{1,2}):(\d{2})\s*([AP]\.?M\.?)?\b',
+            lambda m: (
+                f"{m.group(1)}:{m.group(2)}"
+                f"{' ' + m.group(3).upper().replace('.', '') if m.group(3) else ''}"
+                f" to {m.group(4)}:{m.group(5)}"
+                f"{' ' + m.group(6).upper().replace('.', '') if m.group(6) else ''}"
+            ),
+            text,
+            flags=re.IGNORECASE
+        )
         # 12-hour time with AM/PM
         text = re.sub(
             r'\b(\d{1,2}):(\d{2})\s*(AM|PM|a\.m\.|p\.m\.)',
@@ -712,7 +727,7 @@ class StreamingSpeechPreprocessor:
         )
         # Era-marked years (era first)
         text = re.sub(
-            r'\b(AD|CE|BCE|BC)\s*(\d{1,4})\b(?!\s*[,.]\d)',
+            r'\b(AD|CE|BCE|BC)\s*(\d{1,4})\b(?!\s*[,.:]\d)',
             lambda m: StreamingSpeechPreprocessor._repl_era_year(m.group(1).upper(), int(m.group(2)), era_first=True),
             text,
             flags=re.IGNORECASE
@@ -731,7 +746,7 @@ class StreamingSpeechPreprocessor:
         )
         # Circa years
         text = re.sub(
-            r'\b(ca\.?|c\.)\s+(\d{1,4})\b(?!\s*[,.]\d)',
+            r'\b(ca\.?|c\.)\s+(\d{1,4})\b(?!\s*[,.:]\d)',
             lambda m: f"circa {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
             text,
             flags=re.IGNORECASE
@@ -802,7 +817,7 @@ class StreamingSpeechPreprocessor:
 
         # Abbreviated ranges like 1982-83
         text = re.sub(
-            r'(?<!\d)(\d{4})\s*[-–—/]\s*(\d{2})\b(?!\d)(?!\s*[,.]\d)',
+            r'(?<!\d)(\d{4})\s*[-–—/]\s*(\d{2})\b(?!\d)(?!\s*[,.:]\d)',
             lambda m: (
                 f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(1)))} "
                 f"to {StreamingSpeechPreprocessor._phonetize_year(int(str(m.group(1))[:2] + m.group(2)))}"
@@ -819,13 +834,13 @@ class StreamingSpeechPreprocessor:
 
         # Contextual years (prepositions that strongly imply year meaning)
         text = re.sub(
-            r'\b(in|from|to|during|until|since|around|about|circa|by|before|after|across|of|the)\s+(\d{1,4})\b(?!\s*[,.]\d)',
+            r'\b(in|from|to|during|until|since|around|about|circa|by|before|after|across|of|the)\s+(\d{1,4})\b(?!\s*[,.:]\d)',
             lambda m: f"{m.group(1)} {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
             text,
             flags=re.IGNORECASE
         )
         text = re.sub(
-            r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,4})\b(?!\s*[,.]\d)',
+            r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,4})\b(?!\s*[,.:]\d)',
             lambda m: f"{m.group(1)} {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
             text,
             flags=re.IGNORECASE
@@ -843,6 +858,128 @@ class StreamingSpeechPreprocessor:
             lambda m: StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(1))),
             text
         )
+        return text
+
+    _TECH_NUMBER = r'\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?'
+
+    _TECHNICAL_RATE_UNITS = {
+        "h": "hour", "hr": "hour", "hrs": "hours",
+        "min": "minute", "mins": "minutes", "minute": "minute", "minutes": "minutes",
+        "s": "second", "sec": "second", "secs": "seconds", "second": "second", "seconds": "seconds",
+        "ms": "millisecond", "millisecond": "millisecond", "milliseconds": "milliseconds",
+        "d": "day", "day": "day", "days": "days",
+        "wk": "week", "week": "week", "weeks": "weeks",
+        "mo": "month", "month": "month", "months": "months",
+        "yr": "year", "year": "year", "years": "years",
+    }
+
+    _TECHNICAL_SPEED_UNITS = {
+        "km/h": ("kilometer per hour", "kilometers per hour"),
+        "km/s": ("kilometer per second", "kilometers per second"),
+        "m/s": ("meter per second", "meters per second"),
+        "mi/h": ("mile per hour", "miles per hour"),
+        "mph": ("mile per hour", "miles per hour"),
+    }
+
+    _TECH_RATE_PATTERN = re.compile(
+        r'\b(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*/\s*(' +
+        '|'.join(re.escape(u) for u in sorted(_TECHNICAL_RATE_UNITS, key=len, reverse=True)) +
+        r')\b'
+    )
+
+    _TECH_SPEED_PATTERN = re.compile(
+        r'\b(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(' +
+        '|'.join(re.escape(u) for u in sorted(_TECHNICAL_SPEED_UNITS, key=len, reverse=True)) +
+        r')\b'
+    )
+
+    @staticmethod
+    def _repl_rate(m) -> str:
+        unit = StreamingSpeechPreprocessor._TECHNICAL_RATE_UNITS[m.group(2)]
+        return f"{m.group(1)} per {unit}"
+
+    @staticmethod
+    def _repl_speed(m) -> str:
+        singular, plural = StreamingSpeechPreprocessor._TECHNICAL_SPEED_UNITS[m.group(2)]
+        value = float(m.group(1).replace(",", ""))
+        unit = singular if value == 1 else plural
+        return f"{m.group(1)} {unit}"
+
+    @staticmethod
+    def _optimize_technical(text: str) -> str:
+        """Pre-process technical number notation for TTS.
+
+        Normalizes signs, countdowns, apertures, ratios, dimensions, numeric
+        ranges, slash-rates, speed compounds and percentages into plain
+        notation that the later phonetization stages speak correctly. Only
+        notation is rewritten here; all numbers are left raw for the
+        decimals/numbers/units stages to phonetize.
+        """
+        # True minus sign (U+2212) and plus-or-minus
+        text = re.sub(r'\s*−\s*', ' minus ', text)
+        text = re.sub(r'\s*±\s*', ' plus or minus ', text)
+
+        # Countdown notation: T-10 min → "T minus 10 min" (requires a time
+        # unit ahead, so model names like "T-1000" are not mangled)
+        text = re.sub(
+            r'\b[Tt]\s*[-–]\s*(\d+(?:\.\d+)?)(?=\s*(?:min|mins?|minutes?|s|secs?|seconds?|h|hrs?|hours?|d|days?)\b)',
+            lambda m: f"T minus {m.group(1)}",
+            text
+        )
+
+        # Aperture notation: f/2.8 → "F 2.8" (digit lookahead keeps file
+        # paths like f/foo untouched)
+        text = re.sub(r'\bf/(?=\d)', 'F ', text)
+
+        # Aspect ratios: 16:9 → "16 to 9" (single-digit right side never
+        # collides with hh:mm times)
+        text = re.sub(
+            r'\b(\d{1,3}):(\d)\b',
+            lambda m: f"{m.group(1)} to {m.group(2)}",
+            text
+        )
+
+        # Dimensions and products: 24×36 mm → "24 by 36 mm"
+        text = re.sub(
+            rf'\b({StreamingSpeechPreprocessor._TECH_NUMBER})\s*×\s*({StreamingSpeechPreprocessor._TECH_NUMBER})\b',
+            lambda m: f"{m.group(1)} by {m.group(2)}",
+            text
+        )
+        # Multiples: 2× faster → "2 times faster"
+        text = re.sub(
+            rf'\b({StreamingSpeechPreprocessor._TECH_NUMBER})\s*×(?!\s*\d)',
+            lambda m: f"{m.group(1)} times",
+            text
+        )
+
+        # Numeric ranges: 14–24, 15-25, 1.5–2.8 → "N to M"
+        # Guardrails: no digit/dot/dash before the first number (identifiers,
+        # version chains), no leading-zero second endpoint (date-like), no
+        # dash-digit continuation (1-2-3 chains)
+        text = re.sub(
+            rf'(?<![\d.\-–—])\b({StreamingSpeechPreprocessor._TECH_NUMBER})\s*[-–—]\s*((?:0(?:\.\d+)?|[1-9]\d{{0,2}}(?:,\d{{3}})+(?:\.\d+)?|[1-9]\d*(?:\.\d+)?))\b(?!\s*[-–—]\s*\d)',
+            lambda m: f"{m.group(1)} to {m.group(2)}",
+            text
+        )
+
+        # Slash-rates: 100/hr → "100 per hour", 50/s → "50 per second"
+        text = StreamingSpeechPreprocessor._TECH_RATE_PATTERN.sub(
+            lambda m: StreamingSpeechPreprocessor._repl_rate(m), text
+        )
+
+        # Speed compounds: 60 km/h → "60 kilometers per hour", 45 mph → ...
+        text = StreamingSpeechPreprocessor._TECH_SPEED_PATTERN.sub(
+            lambda m: StreamingSpeechPreprocessor._repl_speed(m), text
+        )
+
+        # Percentage (also covers sentence-final %, which the legacy
+        # "% " replacement could not)
+        text = re.sub(
+            rf'\b({StreamingSpeechPreprocessor._TECH_NUMBER})\s*%',
+            lambda m: f"{m.group(1)} percent",
+            text
+        )
+
         return text
 
     @staticmethod
@@ -961,6 +1098,9 @@ class StreamingSpeechPreprocessor:
         "°C": ("degree Celsius", "degrees Celsius"),
         "°F": ("degree Fahrenheit", "degrees Fahrenheit"),
         "°K": ("kelvin", "kelvin"),
+        # Sound / Signal
+        "dB": ("decibel", "decibels"),
+        "dBm": ("decibel-milliwatt", "decibel-milliwatts"),
     }
 
     _UNIT_KEYS_SORTED = sorted(_UNIT_FORMS.keys(), key=len, reverse=True)
