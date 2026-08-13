@@ -17,6 +17,8 @@ class StreamingSpeechPreprocessor:
     - Header and list normalization
     - Code block suppression with placeholder
     - Table suppression with placeholder
+    - Math block / inline math suppression with placeholder
+    - Circled numeral normalization
     - Version number / domain dot-spelling for TTS
     """
 
@@ -25,6 +27,7 @@ class StreamingSpeechPreprocessor:
         self._state = "TEXT"
         self._paragraph = []
         self._code_placeholder_emitted = False
+        self._math_placeholder_emitted = False
         self._acronym_map = self._build_acronym_regex_map()
 
     def _build_acronym_regex_map(self):
@@ -51,6 +54,7 @@ class StreamingSpeechPreprocessor:
         self._state = "TEXT"
         self._paragraph = []
         self._code_placeholder_emitted = False
+        self._math_placeholder_emitted = False
 
     def feed(self, chunk: str) -> str:
         """Process incoming chunk and return clean text (may be empty)."""
@@ -132,6 +136,13 @@ class StreamingSpeechPreprocessor:
                 self._code_placeholder_emitted = False
             return emitted
 
+        # MATH_BLOCK state
+        if self._state == "MATH_BLOCK":
+            if self._is_math_block_end(stripped) or self._is_code_fence(stripped):
+                self._state = "TEXT"
+                self._math_placeholder_emitted = False
+            return emitted
+
         # TABLE state
         if self._state == "TABLE":
             if self._is_table_row(stripped):
@@ -148,10 +159,25 @@ class StreamingSpeechPreprocessor:
         # Code fence detection
         if self._is_code_fence(stripped):
             emitted.extend(self._emit_paragraph())
-            self._state = "CODE_BLOCK"
-            if not self._code_placeholder_emitted:
-                emitted.append("(see code block)")
-                self._code_placeholder_emitted = True
+            if self._is_math_fence(stripped):
+                self._state = "MATH_BLOCK"
+                if not self._math_placeholder_emitted:
+                    emitted.append("(see math in text)")
+                    self._math_placeholder_emitted = True
+            else:
+                self._state = "CODE_BLOCK"
+                if not self._code_placeholder_emitted:
+                    emitted.append("(see code block)")
+                    self._code_placeholder_emitted = True
+            return emitted
+
+        # Math block detection
+        if self._is_math_block_start(stripped):
+            emitted.extend(self._emit_paragraph())
+            self._state = "MATH_BLOCK"
+            if not self._math_placeholder_emitted:
+                emitted.append("(see math in text)")
+                self._math_placeholder_emitted = True
             return emitted
 
         # Table detection
@@ -179,6 +205,62 @@ class StreamingSpeechPreprocessor:
     @staticmethod
     def _is_table_row(line: str) -> bool:
         return bool(re.match(r'^\|.*\|', line))
+
+    _MATH_BLOCK_START = re.compile(r'^\$\$\s*$|^\\\[\s*$|^\\begin\{[a-zA-Z*]+\}\s*$')
+    _MATH_BLOCK_END = re.compile(r'^\$\$\s*$|^\\\]\s*$|^\\end\{[a-zA-Z*]+\}\s*$')
+    _MATH_FENCE = re.compile(r'^(`{3,}|~{3,})\s*(?:math|latex|tex)\s*$')
+
+    @staticmethod
+    def _is_math_block_start(line: str) -> bool:
+        return StreamingSpeechPreprocessor._MATH_BLOCK_START.match(line) is not None
+
+    @staticmethod
+    def _is_math_block_end(line: str) -> bool:
+        return StreamingSpeechPreprocessor._MATH_BLOCK_END.match(line) is not None
+
+    @staticmethod
+    def _is_math_fence(line: str) -> bool:
+        return StreamingSpeechPreprocessor._MATH_FENCE.match(line) is not None
+
+    _CIRCLED_NUMERALS = str.maketrans({
+        "⓪": "0", "①": "1", "②": "2", "③": "3", "④": "4",
+        "⑤": "5", "⑥": "6", "⑦": "7", "⑧": "8", "⑨": "9",
+        "⑩": "10", "⑪": "11", "⑫": "12", "⑬": "13", "⑭": "14",
+        "⑮": "15", "⑯": "16", "⑰": "17", "⑱": "18", "⑲": "19",
+        "⑳": "20",
+    })
+
+    @staticmethod
+    def _normalize_circled_numbers(text: str) -> str:
+        """Normalize circled numerals (⓪, ①, …, ⑳) to plain digits."""
+        return text.translate(StreamingSpeechPreprocessor._CIRCLED_NUMERALS)
+
+    @staticmethod
+    def _suppress_inline_math(text: str) -> str:
+        """Replace inline math spans with a spoken placeholder.
+
+        Handles the unambiguous delimiters ($$...$$, \\(...\\), \\[...\\]) and
+        single-dollar spans that are clearly not currency: the opening dollar
+        must not be followed by a digit or dot (currency guard), and the
+        content must either be compact or contain a math operator, so that
+        prose and shell-style variables ("$foo, and $x^2$") are not swallowed.
+        """
+        text = re.sub(r'\$\$(.+?)\$\$', '(math in text)', text)
+        text = re.sub(r'\\\((.+?)\\\)', '(math in text)', text)
+        text = re.sub(r'\\\[(.+?)\\\]', '(math in text)', text)
+        # Compact single-dollar spans with a math-indicating character
+        text = re.sub(
+            r'\$(?!\d|\.)([^$\s\n]*[a-zA-Z\\^_{}=<>][^$\s\n]*)\$',
+            '(math in text)',
+            text
+        )
+        # Spaced single-dollar spans must contain a math operator
+        text = re.sub(
+            r'\$(?!\d|\.)([^$\n]*[\\^_{}=<>+\-*/][^$\n]*)\$',
+            '(math in text)',
+            text
+        )
+        return text
 
     @staticmethod
     def _process_inline_code(code: str) -> str:
@@ -209,7 +291,11 @@ class StreamingSpeechPreprocessor:
 
     @staticmethod
     def _process_text_line(line: str) -> str:
-        text = line
+        text = StreamingSpeechPreprocessor._normalize_circled_numbers(line)
+
+        # Inline math suppression (must precede markdown stripping, so that
+        # operators inside math expressions are not consumed by formatting)
+        text = StreamingSpeechPreprocessor._suppress_inline_math(text)
 
         # Links
         text = re.sub(r'\[([^\]]+)\]\([^)]+\)', '(link in text)', text)
@@ -243,9 +329,7 @@ class StreamingSpeechPreprocessor:
         # Bare URLs (after markdown links so we don't double-process)
         text = re.sub(r'https?://\S+', '(link in text)', text)
 
-        # Dashes and ellipsis
-        text = text.replace(" — ", ", ")
-        text = text.replace("—", ", ")
+        # Ellipsis (em/en dashes are normalized in the finalization step)
         text = text.replace("…", ", ")
         text = text.replace('->', ' to ')
         text = text.replace('<-', ' from ')
@@ -265,7 +349,9 @@ class StreamingSpeechPreprocessor:
         # Dot optimization last
         text = StreamingSpeechPreprocessor._optimize_dots(text)
 
-        text = text.replace("–", ", ")
+        # Dash finalization: normalize any remaining em/en dashes into a
+        # comma-pause, ensuring natural sentence rhythm in the spoken output
+        text = re.sub(r'\s*[–—]\s*', ', ', text)
 
         return text.strip()
 
@@ -653,7 +739,7 @@ class StreamingSpeechPreprocessor:
 
         # Day range in Month Year: 16–25 December 1989
         text = re.sub(
-            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s*[-–]\s*(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s*[-–—]\s*(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
             lambda m: (
                 f"{StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(1)))} to "
                 f"{StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(2)))} of "
@@ -665,7 +751,7 @@ class StreamingSpeechPreprocessor:
 
         # Day Month to Month Year: 10 November–December 1989
         text = re.sub(
-            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–—]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
             lambda m: (
                 f"{m.group(2).title()} {StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(1)))} to "
                 f"{m.group(3).title()}, {StreamingSpeechPreprocessor._phonetize_year(int(m.group(4)))}"
@@ -676,7 +762,7 @@ class StreamingSpeechPreprocessor:
 
         # Month to Month Year: September–October 1989
         text = re.sub(
-            rf'\b({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            rf'\b({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–—]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
             lambda m: (
                 f"{m.group(1).title()} to {m.group(2).title()}, "
                 f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(3)))}"
