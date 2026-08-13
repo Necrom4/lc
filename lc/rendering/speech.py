@@ -662,22 +662,22 @@ class StreamingSpeechPreprocessor:
     @staticmethod
     def _optimize_dates_times(text: str) -> str:
         """Pre-process dates, times, decades, ordinals and era-marked years for TTS."""
-        # ISO datetime (must precede ISO date)
+        # ISO datetime (must precede ISO date); hyphen or true minus accepted
         text = re.sub(
-            r'\b(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})\b',
+            r'\b(\d{4})[-−](\d{2})[-−](\d{2})[T ](\d{2}):(\d{2}):(\d{2})\b',
             lambda m: StreamingSpeechPreprocessor._repl_iso_datetime(m),
             text
         )
         # ISO date
         text = re.sub(
-            r'\b(\d{4})-(\d{2})-(\d{2})\b',
+            r'\b(\d{4})[-−](\d{2})[-−](\d{2})\b',
             lambda m: StreamingSpeechPreprocessor._repl_iso_date(m),
             text
         )
         # Time ranges: 10:00–10:30, 9:00 AM–10:00 AM (must precede the
         # individual time rules so each side is phonetized separately)
         text = re.sub(
-            r'\b(\d{1,2}):(\d{2})\s*([AP]\.?M\.?)?\s*[-–—]\s*(\d{1,2}):(\d{2})\s*([AP]\.?M\.?)?\b',
+            r'\b(\d{1,2}):(\d{2})\s*([AP]\.?M\.?)?\s*[-–—−]\s*(\d{1,2}):(\d{2})\s*([AP]\.?M\.?)?\b',
             lambda m: (
                 f"{m.group(1)}:{m.group(2)}"
                 f"{' ' + m.group(3).upper().replace('.', '') if m.group(3) else ''}"
@@ -696,7 +696,7 @@ class StreamingSpeechPreprocessor:
         )
         # Year ranges
         text = re.sub(
-            r'\b(\d{4})\s*[-–]\s*(\d{4})\b',
+            r'\b(\d{4})\s*[-–—−]\s*(\d{4})\b',
             lambda m: f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(1)))} to {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
             text
         )
@@ -754,7 +754,7 @@ class StreamingSpeechPreprocessor:
 
         # Day range in Month Year: 16–25 December 1989
         text = re.sub(
-            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s*[-–—]\s*(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s*[-–—−]\s*(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
             lambda m: (
                 f"{StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(1)))} to "
                 f"{StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(2)))} of "
@@ -766,7 +766,7 @@ class StreamingSpeechPreprocessor:
 
         # Day Month to Month Year: 10 November–December 1989
         text = re.sub(
-            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–—]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            rf'\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–—−]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
             lambda m: (
                 f"{m.group(2).title()} {StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(1)))} to "
                 f"{m.group(3).title()}, {StreamingSpeechPreprocessor._phonetize_year(int(m.group(4)))}"
@@ -777,7 +777,7 @@ class StreamingSpeechPreprocessor:
 
         # Month to Month Year: September–October 1989
         text = re.sub(
-            rf'\b({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–—]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
+            rf'\b({StreamingSpeechPreprocessor._MONTH_PATTERN})\s*[-–—−]\s*({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{3,4}})\b',
             lambda m: (
                 f"{m.group(1).title()} to {m.group(2).title()}, "
                 f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(3)))}"
@@ -817,7 +817,7 @@ class StreamingSpeechPreprocessor:
 
         # Abbreviated ranges like 1982-83
         text = re.sub(
-            r'(?<!\d)(\d{4})\s*[-–—/]\s*(\d{2})\b(?!\d)(?!\s*[,.:]\d)',
+            r'(?<!\d)(\d{4})\s*[-–—−/]\s*(\d{2})\b(?!\d)(?!\s*[,.:]\d)',
             lambda m: (
                 f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(1)))} "
                 f"to {StreamingSpeechPreprocessor._phonetize_year(int(str(m.group(1))[:2] + m.group(2)))}"
@@ -827,7 +827,7 @@ class StreamingSpeechPreprocessor:
 
         # Standalone year ranges (e.g., 1982-2012, 1982–2012)
         text = re.sub(
-            r'\b(\d{4})\s*[-–—]\s*(\d{4})\b',
+            r'\b(\d{4})\s*[-–—−]\s*(\d{4})\b',
             lambda m: f"{StreamingSpeechPreprocessor._phonetize_year(int(m.group(1)))} to {StreamingSpeechPreprocessor._phonetize_year(int(m.group(2)))}",
             text
         )
@@ -890,7 +890,7 @@ class StreamingSpeechPreprocessor:
     _TECH_SPEED_PATTERN = re.compile(
         r'\b(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*(' +
         '|'.join(re.escape(u) for u in sorted(_TECHNICAL_SPEED_UNITS, key=len, reverse=True)) +
-        r')\b'
+        r')(²)?\b'
     )
 
     @staticmethod
@@ -902,8 +902,58 @@ class StreamingSpeechPreprocessor:
     def _repl_speed(m) -> str:
         singular, plural = StreamingSpeechPreprocessor._TECHNICAL_SPEED_UNITS[m.group(2)]
         value = float(m.group(1).replace(",", ""))
-        unit = singular if value == 1 else plural
+        unit = singular if value == 1 and '.' not in m.group(1) else plural
+        if m.group(3):
+            unit += " squared"
         return f"{m.group(1)} {unit}"
+
+    _TECH_SQUARE_CUBE_UNITS = {
+        "mm": "millimeter", "cm": "centimeter", "m": "meter", "km": "kilometer",
+        "nm": "nanometer", "μm": "micrometer", "µm": "micrometer",
+        "in": "inch", "ft": "foot", "yd": "yard", "mi": "mile",
+        "l": "liter", "L": "liter", "ml": "milliliter", "mL": "milliliter",
+    }
+
+    _TECH_SQUARE_PATTERN = re.compile(
+        r'\b(\d+(?:\.\d+)?)?\s*(' +
+        '|'.join(re.escape(u) for u in sorted(_TECH_SQUARE_CUBE_UNITS, key=len, reverse=True)) +
+        r')([²³])\b'
+    )
+
+    _TECH_FRACTION_DENOMINATORS = (2, 3, 4, 5, 6, 8, 10, 16)
+
+    @staticmethod
+    def _exponent_words(sign: str, exponent: str) -> str:
+        if not sign and exponent == "2":
+            return "squared"
+        if not sign and exponent == "3":
+            return "cubed"
+        if sign:
+            return f"to the power of negative {exponent}"
+        return f"to the power of {exponent}"
+
+    @staticmethod
+    def _phonetize_fraction(numerator: int, denominator: int) -> str:
+        if denominator == 2 and numerator == 1:
+            return "one half"
+        if denominator == 4:
+            word = "quarter" if numerator == 1 else "quarters"
+            return f"{StreamingSpeechPreprocessor._phonetize_integer(numerator)} {word}"
+        ordinal = StreamingSpeechPreprocessor._ordinal_to_words(denominator)
+        plural = "" if numerator == 1 else "s"
+        num_word = StreamingSpeechPreprocessor._phonetize_integer(numerator)
+        return f"{num_word} {ordinal}{plural}"
+
+    @staticmethod
+    def _repl_square_cube(m) -> str:
+        num = m.group(1)
+        unit = StreamingSpeechPreprocessor._TECH_SQUARE_CUBE_UNITS[m.group(2)]
+        shape = "square" if m.group(3) == "²" else "cubic"
+        if num:
+            value = float(num.replace(",", ""))
+            unit_word = unit if value == 1 else unit + "s"
+            return f"{num} {shape} {unit_word}"
+        return f"{shape} {unit}s"
 
     @staticmethod
     def _optimize_technical(text: str) -> str:
@@ -915,6 +965,19 @@ class StreamingSpeechPreprocessor:
         notation is rewritten here; all numbers are left raw for the
         decimals/numbers/units stages to phonetize.
         """
+        # Scientific notation: 5×10^3 → "5 times 10 cubed"
+        text = re.sub(
+            rf'\b({StreamingSpeechPreprocessor._TECH_NUMBER})\s*×\s*({StreamingSpeechPreprocessor._TECH_NUMBER})\s*\^\s*(−)?({StreamingSpeechPreprocessor._TECH_NUMBER})\b',
+            lambda m: f"{m.group(1)} times {m.group(2)} {StreamingSpeechPreprocessor._exponent_words(m.group(3), m.group(4))}",
+            text
+        )
+        # Exponents: 10^3 → "10 cubed", 2^32 → "2 to the power of 32"
+        # (runs before the minus-sign rule so negative exponents survive)
+        text = re.sub(
+            rf'\b({StreamingSpeechPreprocessor._TECH_NUMBER})\s*\^\s*(−)?({StreamingSpeechPreprocessor._TECH_NUMBER})\b',
+            lambda m: f"{m.group(1)} {StreamingSpeechPreprocessor._exponent_words(m.group(2), m.group(3))}",
+            text
+        )
         # True minus sign (U+2212) and plus-or-minus
         text = re.sub(r'\s*−\s*', ' minus ', text)
         text = re.sub(r'\s*±\s*', ' plus or minus ', text)
@@ -952,6 +1015,13 @@ class StreamingSpeechPreprocessor:
             text
         )
 
+        # Full-unit ranges: 14 mm–24 mm → "14 to 24 mm", 3 GHz–5 GHz → ...
+        text = re.sub(
+            rf'\b({StreamingSpeechPreprocessor._TECH_NUMBER})\s*([a-zA-Zµ°%]+)\s*[-–—]\s*({StreamingSpeechPreprocessor._TECH_NUMBER})\s*\2\b',
+            lambda m: f"{m.group(1)} to {m.group(3)} {m.group(2)}",
+            text
+        )
+
         # Numeric ranges: 14–24, 15-25, 1.5–2.8 → "N to M"
         # Guardrails: no digit/dot/dash before the first number (identifiers,
         # version chains), no leading-zero second endpoint (date-like), no
@@ -970,6 +1040,34 @@ class StreamingSpeechPreprocessor:
         # Speed compounds: 60 km/h → "60 kilometers per hour", 45 mph → ...
         text = StreamingSpeechPreprocessor._TECH_SPEED_PATTERN.sub(
             lambda m: StreamingSpeechPreprocessor._repl_speed(m), text
+        )
+
+        # Squares and cubes: 25 m² → "25 square meters", 8 m³ → "8 cubic
+        # meters" (runs before the units stage, so superscripted units are
+        # never misread by the ambiguous-m or unit handling)
+        text = StreamingSpeechPreprocessor._TECH_SQUARE_PATTERN.sub(
+            lambda m: StreamingSpeechPreprocessor._repl_square_cube(m), text
+        )
+        # Superscript digits: 10³ → "10 cubed", 2² → "2 squared"
+        text = re.sub(
+            r'\b(\d+(?:\.\d+)?)([²³])\b',
+            lambda m: f"{m.group(1)} {'squared' if m.group(2) == '²' else 'cubed'}",
+            text
+        )
+        # Residual superscripts on words: second² → "second squared"
+        text = re.sub(
+            r'([a-zA-Zµ]+)([²³])\b',
+            lambda m: f"{m.group(1)} {'squared' if m.group(2) == '²' else 'cubed'}",
+            text
+        )
+
+        # Common fractions: 1/2 → "one half", 3/4 → "three quarters"
+        # (whitelisted small denominators only, so dates and paths like
+        # 3/4/2026 or 1/2/3 are never misread)
+        text = re.sub(
+            r'(?<![\d./])\b([1-9])\s*/\s*(2|3|4|5|6|8|10|16)\b(?!\s*/\s*\d)',
+            lambda m: StreamingSpeechPreprocessor._phonetize_fraction(int(m.group(1)), int(m.group(2))),
+            text
         )
 
         # Percentage (also covers sentence-final %, which the legacy
@@ -1101,6 +1199,27 @@ class StreamingSpeechPreprocessor:
         # Sound / Signal
         "dB": ("decibel", "decibels"),
         "dBm": ("decibel-milliwatt", "decibel-milliwatts"),
+        "dBi": ("decibel isotropic", "decibels isotropic"),
+        # Speed
+        "kt": ("knot", "knots"),
+        # Energy / Power
+        "Wh": ("watt-hour", "watt-hours"),
+        "kWh": ("kilowatt-hour", "kilowatt-hours"),
+        "MWh": ("megawatt-hour", "megawatt-hours"),
+        "GWh": ("gigawatt-hour", "gigawatt-hours"),
+        "Ah": ("ampere-hour", "ampere-hours"),
+        "kVA": ("kilovolt-ampere", "kilovolt-amperes"),
+        # Pressure
+        "Pa": ("pascal", "pascals"),
+        "kPa": ("kilopascal", "kilopascals"),
+        "hPa": ("hectopascal", "hectopascals"),
+        "mbar": ("millibar", "millibars"),
+        "psi": ("pound per square inch", "pounds per square inch"),
+        # Rotation
+        "rpm": ("revolutions per minute", "revolutions per minute"),
+        "RPM": ("revolutions per minute", "revolutions per minute"),
+        # Area
+        "ha": ("hectare", "hectares"),
     }
 
     _UNIT_KEYS_SORTED = sorted(_UNIT_FORMS.keys(), key=len, reverse=True)
@@ -1113,7 +1232,9 @@ class StreamingSpeechPreprocessor:
             unit_key = m.group(2)
             singular, plural = StreamingSpeechPreprocessor._UNIT_FORMS[unit_key]
             num_val = float(num_str)
-            unit_word = singular if num_val == 1 else plural
+            # Decimal notation signals a measured quantity, so "1.0 kg" reads
+            # plural while the exact integer "1 kg" stays singular
+            unit_word = singular if num_val == 1 and '.' not in num_str else plural
 
             if '.' in num_str:
                 num_words = StreamingSpeechPreprocessor._phonetize_decimal_str(num_str)
@@ -1153,15 +1274,16 @@ class StreamingSpeechPreprocessor:
             )
 
             if is_minutes:
-                unit_word = "minute" if float(num_str) == 1 else "minutes"
+                unit_word = "minute" if float(num_str) == 1 and '.' not in num_str else "minutes"
                 if '.' in num_str:
                     return f"{StreamingSpeechPreprocessor._phonetize_decimal_str(num_str)} {unit_word}"
                 return f"{StreamingSpeechPreprocessor._phonetize_integer(int(num_str))} {unit_word}"
 
-            # Decimal + m defaults to meters (minutes are rarely written with decimals)
+            # Decimal + m defaults to meters (minutes are rarely written with
+            # decimals); decimal notation reads plural ("1.0 m" → one point
+            # zero meters)
             if '.' in num_str:
-                unit_word = "meter" if float(num_str) == 1 else "meters"
-                return f"{StreamingSpeechPreprocessor._phonetize_decimal_str(num_str)} {unit_word}"
+                return f"{StreamingSpeechPreprocessor._phonetize_decimal_str(num_str)} meters"
 
             unit_word = "meter" if int(num_str) == 1 else "meters"
             return f"{StreamingSpeechPreprocessor._phonetize_integer(int(num_str))} {unit_word}"
@@ -1312,6 +1434,7 @@ VARIOUS_PHONETICS = {
     " ← ": " from ",
     ":": ".",
     "loadavg": "load average",
+    "load-avg": "load average",
 }
 
 ACRONYM_PHONETICS = {
