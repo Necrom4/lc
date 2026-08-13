@@ -1435,6 +1435,8 @@ VARIOUS_PHONETICS = {
     ":": ".",
     "loadavg": "load average",
     "load-avg": "load average",
+    " dot py": " dot pee-why",
+    " dot md": " dot em dee",
 }
 
 ACRONYM_PHONETICS = {
@@ -1728,9 +1730,7 @@ ACRONYM_PHONETICS = {
     "WLAN": "vee-lan",
     "WMI": "W M I",
     "WPA": "W P A",
-    # "WWW": "dubble-you, dubble-you dubble-you",
     "XSS": "X S S",
-    # "XML": "ex em el",
     "XMPP": "ex em pee pee",
     "XOR": "exor",
     "Y2K": "year two K",
@@ -1754,5 +1754,4 @@ ACRONYM_PHONETICS = {
     "CEST": "central european standard time",
     "DST": "daylight savings time",
     "USSR": "you-ess S R",
-    # "JSON": "jay-son",
 }
