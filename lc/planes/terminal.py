@@ -743,6 +743,7 @@ class TTYRenderer:
                 if self._md_streamer.consecutive_newlines == 0: self._md_streamer.ingest("\n")
             else: self.write("\n", end="\n")
             self._last_streamed = None
+            if self._tts: self.speech_finalize()
 
     def _guard_preparing(self):
         if self._last_streamed == "preparing":

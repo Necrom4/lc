@@ -376,6 +376,15 @@ class StreamingSpeechPreprocessor:
         5: "May", 6: "June", 7: "July", 8: "August",
         9: "September", 10: "October", 11: "November", 12: "December",
     }
+    _WEEKDAY_NAMES = {
+        "monday": "Monday", "mon": "Monday",
+        "tuesday": "Tuesday", "tue": "Tuesday", "tues": "Tuesday",
+        "wednesday": "Wednesday", "wed": "Wednesday",
+        "thursday": "Thursday", "thu": "Thursday", "thur": "Thursday", "thurs": "Thursday",
+        "friday": "Friday", "fri": "Friday",
+        "saturday": "Saturday", "sat": "Saturday",
+        "sunday": "Sunday", "sun": "Sunday",
+    }
     _MONTH_PATTERN = "|".join(_MONTH_MAP.keys())
     _WEEKDAY_PATTERN = "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun"
     _ORDINAL_MAP = {
@@ -555,6 +564,24 @@ class StreamingSpeechPreprocessor:
         return f"{month_name} {day_ord}, {year_words}, {time_words}"
 
     @staticmethod
+    def _repl_weekday_datetime_tz(m) -> str:
+        weekday = StreamingSpeechPreprocessor._WEEKDAY_NAMES[m.group(1).lower()]
+        month_name = StreamingSpeechPreprocessor._MONTH_NAMES[
+            StreamingSpeechPreprocessor._MONTH_MAP[m.group(2).lower()]
+        ]
+        day_ord = StreamingSpeechPreprocessor._ordinal_to_words(int(m.group(3)))
+        hour = int(m.group(4))
+        minute = int(m.group(5))
+        second = m.group(6)
+        timezone = m.group(7)
+        year_words = StreamingSpeechPreprocessor._phonetize_year(int(m.group(8)))
+        if second is not None:
+            time_words = StreamingSpeechPreprocessor._phonetize_time(hour, minute, int(second), formal=False)
+        else:
+            time_words = StreamingSpeechPreprocessor._phonetize_time(hour, minute, formal=False)
+        return f"{weekday}, {month_name} {day_ord}, {year_words}, {time_words} {timezone}"
+
+    @staticmethod
     def _repl_iso_date(m) -> str:
         year = int(m.group(1)); month = int(m.group(2)); day = int(m.group(3))
         month_name = StreamingSpeechPreprocessor._MONTH_NAMES[month]
@@ -673,6 +700,17 @@ class StreamingSpeechPreprocessor:
             r'\b(\d{4})[-−](\d{2})[-−](\d{2})\b',
             lambda m: StreamingSpeechPreprocessor._repl_iso_date(m),
             text
+        )
+        # Weekday timestamps with timezone: Thu Aug 13 22:00 CEST 2026 (unix
+        # "date" output). Must precede the individual full-date, month-day and
+        # time rules so the timestamp is consumed as a single unit (otherwise
+        # the month-day rule swallows "Aug 13" and the year is misread as a
+        # plain number).
+        text = re.sub(
+            rf'\b({StreamingSpeechPreprocessor._WEEKDAY_PATTERN})[,]?\s+({StreamingSpeechPreprocessor._MONTH_PATTERN})\s+(\d{{1,2}})(?:st|nd|rd|th)?\s+(\d{{1,2}}):(\d{{2}})(?::(\d{{2}}))?\s+([A-Z]{{2,5}})\s+(\d{{3,4}})\b',
+            lambda m: StreamingSpeechPreprocessor._repl_weekday_datetime_tz(m),
+            text,
+            flags=re.IGNORECASE
         )
         # Time ranges: 10:00–10:30, 9:00 AM–10:00 AM (must precede the
         # individual time rules so each side is phonetized separately)

@@ -8,6 +8,7 @@ March 30, 1936 was also recorded.
 The meeting is on May 5.
 We met on 5 May.
 Monday, 30 March 1936 was clear.
+Thu Aug 13 22:00 CEST 2026 was the exact moment.
 
 ## ISO Dates
 The event occurred on 2026-08-11.
