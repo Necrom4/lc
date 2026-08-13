@@ -1080,7 +1080,7 @@ VARIOUS_PHONETICS = {
     " / ": " slash ",
     " tbsp ": " tablespoon ",
     " tsp ": " teaspoon ",
-    " ~": " approximately",
+    " ~": " approximately ",
     "% ": " percent ",
     " → ": " to ",
     " ← ": " from ",
