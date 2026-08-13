@@ -1453,7 +1453,7 @@ ACRONYM_PHONETICS = {
     "APC": "A P C",
     "WH": "W H",
     
-    # Computing/AI acronyms - mostly initialisms
+    # Computing
     # "AI": "A I",
     "ALU": "A L U",
     # "API": "A P I",
