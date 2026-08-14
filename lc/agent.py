@@ -30,7 +30,9 @@ class Agent:
         response = self._call_model(tools)
 
         usage = response.get("usage")
-        if usage: self.session.record_turn_usage(usage)
+        if usage:
+            RNS.log(f"Recording turn usage: {usage}", RNS.LOG_DEBUG)
+            self.session.record_turn_usage(usage)
 
         return self._process_response(response, checkpoint_callback=checkpoint_callback)
     
