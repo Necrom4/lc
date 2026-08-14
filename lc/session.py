@@ -192,7 +192,7 @@ class Session:
     
     def _update_active_link(self) -> None: SessionManager.set_active_session(self.config, self.session_id)
 
-    def record_turn_usage(self, usage: Dict[str, Any]) -> None:
+    def record_turn_usage(self, usage: Dict[str, Any], conversation: Optional[List[Dict[str, Any]]] = None) -> None:
         import time
 
         prompt_tokens = usage.get("prompt_tokens", 0)
@@ -218,9 +218,13 @@ class Session:
             # This is the accurate cumulative count (not input + output, which double-counts)
             self.total_tokens = self.turn_usage[-1].get("total_tokens", self.input_tokens + self.output_tokens)
 
-        # Also record detailed per-message breakdown via context analyzer
+        # Also record detailed per-message breakdown via context analyzer.
+        # An optional conversation snapshot may be provided by the caller to
+        # align the analyzer's message bookkeeping with the exact prompt of
+        # the recorded model call (defaults to the current conversation state).
         if self.context_analyzer is None: self.context_analyzer = ContextAnalyzer(self)
-        self.context_analyzer.record_turn(usage, self.conversation.copy())
+        if conversation is None: conversation = self.conversation.copy()
+        self.context_analyzer.record_turn(usage, conversation)
     
     def _initialize(self) -> None:
         self._load_skill_registry()

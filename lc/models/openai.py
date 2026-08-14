@@ -132,6 +132,13 @@ class OpenAIBackend(ModelBackend):
                     "max_tokens": self.max_tokens,
                     "stream": chunk_callback is not None }
 
+        # Request usage statistics in the stream. The OpenAI-compatible API
+        # does not include usage in streamed responses unless explicitly
+        # requested via stream_options.include_usage. Newer llama.cpp builds
+        # emit a final chunk carrying usage when this is set.
+        if chunk_callback is not None:
+            payload["stream_options"] = { "include_usage": True }
+
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -226,6 +233,11 @@ class OpenAIBackend(ModelBackend):
                 try: data = json.loads(data_str)
                 except json.JSONDecodeError: continue
                 
+                # Capture usage if present. The usage-bearing final chunk
+                # carries an empty choices array, so this must happen before
+                # the choices guard below.
+                if "usage" in data: final_usage = data["usage"]
+                
                 choices = data.get("choices", [])
                 if not choices: continue
                 
@@ -267,9 +279,6 @@ class OpenAIBackend(ModelBackend):
                             if func.get("arguments"): accumulated_tool_call["function"]["arguments"] += func["arguments"]
 
                     chunk_callback("tool_call", None)
-                
-                # Store usage if present (usually in final chunk)
-                if "usage" in data: final_usage = data["usage"]
 
         RNS.log("Inference request succeeded", RNS.LOG_DEBUG)
 

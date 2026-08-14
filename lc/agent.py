@@ -21,20 +21,44 @@ class Agent:
         self.gate_level       = gate_level
         self.quirks           = get_quirk_registry(session.config)
         self.enabled_quirks   = model_backend.config.get("quirks", [])
+        # Per-turn usage aggregation: every model call made during a turn
+        # (tool-use turns make multiple sequential calls) contributes usage
+        # that is consolidated into a single per-turn record.
+        self._turn_usages                  = []
+        self._turn_last_call_conversation  = None
     
     def run_turn(self, user_input: str, checkpoint_callback: Callable = None) -> str:
         if checkpoint_callback: checkpoint_callback()
         # Note: User message already added by session.execute()
         # Just ensure we have the latest tools and model response
         tools = self._get_all_tools()
+        self._turn_usages = []
+        self._turn_last_call_conversation = None
+
         response = self._call_model(tools)
+        output = self._process_response(response, checkpoint_callback=checkpoint_callback)
 
-        usage = response.get("usage")
-        if usage:
-            RNS.log(f"Recording turn usage: {usage}", RNS.LOG_DEBUG)
-            self.session.record_turn_usage(usage)
+        # Aggregate usage from all model calls made during this turn and
+        # record it as a single per-turn entry. Tool-use turns involve
+        # multiple sequential completion calls, and each contributes tokens
+        # to the turn total. Recording with the conversation snapshot from
+        # the last model call keeps the context analyzer's per-message
+        # attribution consistent with the recorded prompt_tokens (the
+        # final assistant response is not yet part of that prompt).
+        if self._turn_usages:
+            usage = self._aggregate_turn_usage()
+            RNS.log(f"Recording turn usage: {usage} ({len(self._turn_usages)} model calls)", RNS.LOG_DEBUG)
+            self.session.record_turn_usage(usage, conversation=self._turn_last_call_conversation)
 
-        return self._process_response(response, checkpoint_callback=checkpoint_callback)
+        return output
+
+    def _aggregate_turn_usage(self) -> Dict[str, Any]:
+        last_call_usage = self._turn_usages[-1]
+        prompt_tokens = last_call_usage.get("prompt_tokens", 0)
+        completion_tokens = sum(u.get("completion_tokens", 0) for u in self._turn_usages)
+        return { "prompt_tokens": prompt_tokens,
+                 "completion_tokens": completion_tokens,
+                 "total_tokens": prompt_tokens + completion_tokens }
     
     def _get_all_tools(self) -> List[Dict[str, Any]]:
         tools = []
@@ -86,6 +110,14 @@ class Agent:
                 self.session.control_plane.event_finalize_stream()
             else:
                 response = self.model.complete(messages=self.session.conversation, tools=tools if tools else None, chunk_callback=None)
+            
+            # Accumulate usage for per-turn aggregation. Captured at call time
+            # so the conversation snapshot matches the prompt of this call
+            # (the response has not been appended to the conversation yet).
+            if response.get("usage"):
+                self._turn_usages.append(response["usage"])
+                self._turn_last_call_conversation = self.session.conversation.copy()
+            
             return response
 
         except Exception as e:
