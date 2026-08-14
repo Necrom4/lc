@@ -34,6 +34,14 @@ class ContextAnalyzer:
     # This varies by content (code is denser, prose is lighter)
     CHARS_PER_TOKEN = 4.0
 
+    # Token-level estimates for multimodal content parts, used when no exact
+    # usage data is available. These apply AFTER the character-to-token
+    # conversion: an image embedding typically costs ~200-500 tokens
+    # depending on model, video and audio parts more.
+    IMAGE_TOKENS = 500
+    VIDEO_TOKENS = 2000
+    AUDIO_TOKENS = 1000
+
     def __init__(self, session: "Session"):
         self.session = session
         self.turn_breakdowns: List[TurnTokenBreakdown] = []
@@ -75,11 +83,18 @@ class ContextAnalyzer:
                 content = msg.get("content", "")
                 if isinstance(content, str): char_counts.append(len(content))
                 
-                # Multimodal content - count text parts
+                # Multimodal content - count text parts and add token-equivalent
+                # character weight for media parts. An image costs a fixed number
+                # of tokens regardless of text length, so without this weight an
+                # image-bearing message would receive close to zero share of the
+                # prompt token delta, leaking its real cost onto sibling messages.
                 elif isinstance(content, list):
                     total_chars = 0
                     for item in content:
-                        if item.get("type") == "text": total_chars += len(item.get("text", ""))
+                        if item.get("type") == "text":          total_chars += len(item.get("text", ""))
+                        elif item.get("type") == "image_url":   total_chars += self.IMAGE_TOKENS * self.CHARS_PER_TOKEN
+                        elif item.get("type") == "input_video": total_chars += self.VIDEO_TOKENS * self.CHARS_PER_TOKEN
+                        elif item.get("type") == "input_audio": total_chars += self.AUDIO_TOKENS * self.CHARS_PER_TOKEN
                     char_counts.append(max(total_chars, 1))  # At least 1 char
                 
                 else: char_counts.append(1)
@@ -148,32 +163,36 @@ class ContextAnalyzer:
         content = message.get("content", "")
         role = message.get("role", "unknown")
 
+        char_count = 0
+        image_count = 0
+        video_count = 0
+        audio_count = 0
+
         if isinstance(content, str): char_count = len(content)
         
-        # Multimodal - count text parts, add estimate for image overhead
+        # Multimodal - count text parts. Media parts are accounted for as
+        # token-level allowances below (after the char-to-token conversion),
+        # since embeddings/vision parts cost a fixed number of tokens
+        # independent of the text length.
         elif isinstance(content, list):
-            char_count = 0
-            image_count = 0
-            video_count = 0
-            audio_count = 0
             for item in content:
-                if item.get("type") == "text":        char_count += len(item.get("text", ""))
-                elif item.get("type") == "image_url": image_count += 1
+                if item.get("type") == "text":          char_count += len(item.get("text", ""))
+                elif item.get("type") == "image_url":   image_count += 1
                 elif item.get("type") == "input_video": video_count += 1
                 elif item.get("type") == "input_audio": audio_count += 1
-            # Add token estimate for image (typically ~200-500 tokens depending on model)
-            char_count += image_count * 300
-            # Add token estimate for video (conservative multi-frame estimate)
-            char_count += video_count * 2000
-            # Add token estimate for audio (conservative estimate)
-            char_count += audio_count * 1000
-        
-        else: char_count = 0
 
         # Add overhead for message structure (role, etc.)
         overhead = 10
 
         estimated = max(1, int((char_count + overhead) / self.CHARS_PER_TOKEN))
+
+        # Add token-level estimates for multimodal content parts. These are
+        # applied post-conversion so the allowances reflect actual token
+        # costs rather than character counts.
+        estimated += image_count * self.IMAGE_TOKENS
+        estimated += video_count * self.VIDEO_TOKENS
+        estimated += audio_count * self.AUDIO_TOKENS
+
         RNS.log(f"ContextAnalyzer estimated {role} message: {char_count} chars ~ {estimated} tokens", RNS.LOG_EXTREME)
 
         return estimated
@@ -249,9 +268,19 @@ class ContextAnalyzer:
         return total
 
     def rebuild_indices_after_shift(self, removed_start: int, removed_end: int):
-        """Update indices in turn_breakdowns after removing messages."""
+        """Update indices in turn_breakdowns after removing messages.
+
+        The shift reconstructs the conversation as:
+            [system, first_user, shift_notification, remaining...]
+        so every retained message beyond the removed range moves down by
+        removed_count in the conversation, and up by one for the inserted
+        notification message at ``removed_start``.
+        """
         RNS.log(f"Rebuilding analyzer stats indices after context shift from {removed_start} to {removed_end}...", RNS.LOG_DEBUG)
         removed_count = removed_end - removed_start
+        # The shift inserts a notification at removed_start, shifting all
+        # retained messages after the removed range up by one position.
+        notification_offset = 1
         
         for breakdown in self.turn_breakdowns:
             new_message_tokens = []
@@ -259,39 +288,50 @@ class ContextAnalyzer:
                 # Message was removed - skip it
                 if removed_start <= mt.index < removed_end: continue
                 
-                # Shift index down
+                # Shift index down by removed count, then up by one due to
+                # the inserted shift notification
                 elif mt.index >= removed_end:
                     new_message_tokens.append(MessageTokenInfo(role=mt.role,
-                                                               index=mt.index - removed_count,
+                                                               index=mt.index - removed_count + notification_offset,
                                                                estimated_tokens=mt.estimated_tokens,
                                                                is_estimated=mt.is_estimated))
                 
-                # Before removal zone - keep as-is
+                # Before removal zone (including system prompt and first
+                # user message) - keep as-is
                 else: new_message_tokens.append(mt)
             
             breakdown.message_tokens = new_message_tokens
 
         self._last_conversation_length -= removed_count
 
-    def to_dict(self) -> List[Dict[str, Any]]:
-        result = []
-        for bd in self.turn_breakdowns:
-            result.append( {"turn": bd.turn,
-                            "prompt_tokens": bd.prompt_tokens,
-                            "completion_tokens": bd.completion_tokens,
-                            "total_tokens": bd.total_tokens,
-                            "timestamp": bd.timestamp,
-                            "message_tokens": [ {"role": mt.role,
-                                                 "index": mt.index,
-                                                 "estimated_tokens": mt.estimated_tokens,
-                                                 "is_estimated": mt.is_estimated}
-                                                 for mt in bd.message_tokens ] })
-        return result
+    def to_dict(self) -> Dict[str, Any]:
+        return { "last_conversation_length": self._last_conversation_length,
+                 "turns": [ { "turn": bd.turn,
+                              "prompt_tokens": bd.prompt_tokens,
+                              "completion_tokens": bd.completion_tokens,
+                              "total_tokens": bd.total_tokens,
+                              "timestamp": bd.timestamp,
+                              "message_tokens": [ {"role": mt.role,
+                                                   "index": mt.index,
+                                                   "estimated_tokens": mt.estimated_tokens,
+                                                   "is_estimated": mt.is_estimated}
+                                                   for mt in bd.message_tokens ] }
+                            for bd in self.turn_breakdowns ] }
 
     @classmethod
-    def from_dict(cls, session: "Session", data: List[Dict[str, Any]]) -> "ContextAnalyzer":
+    def from_dict(cls, session: "Session", data: Any) -> "ContextAnalyzer":
         analyzer = cls(session)
-        for item in data:
+
+        # Accept both the current dict format and the legacy list format
+        if isinstance(data, dict):
+            turns = data.get("turns", [])
+            last_conversation_length = data.get("last_conversation_length", None)
+        else:
+            turns = data or []
+            # Legacy sessions did not persist this value; derive it below
+            last_conversation_length = None
+
+        for item in turns:
             breakdown = TurnTokenBreakdown(turn=item.get("turn", 0),
                                            prompt_tokens=item.get("prompt_tokens", 0),
                                            completion_tokens=item.get("completion_tokens", 0),
@@ -308,11 +348,16 @@ class ContextAnalyzer:
         if analyzer.turn_breakdowns:
             last = analyzer.turn_breakdowns[-1]
             analyzer._last_prompt_tokens = last.prompt_tokens
-            # We can't know exact conversation length from breakdown alone
-            # This will be corrected on next record_turn call
-            analyzer._last_conversation_length = 0  # Will be set correctly on next record
+            if last_conversation_length is None:
+                # Derive the conversation length at the last record from the
+                # highest tracked message index. In normal flows the recorded
+                # snapshot's last message carries an entry, so this equals the
+                # snapshot length.
+                last_conversation_length = max((mt.index for mt in last.message_tokens), default=-1) + 1
+            analyzer._last_conversation_length = last_conversation_length
             RNS.log(f"ContextAnalyzer restored from dict: {len(analyzer.turn_breakdowns)} turns, "
-                    f"last_prompt={analyzer._last_prompt_tokens}", RNS.LOG_DEBUG)
+                    f"last_prompt={analyzer._last_prompt_tokens}, "
+                    f"last_conversation_length={analyzer._last_conversation_length}", RNS.LOG_DEBUG)
         
         else: RNS.log("ContextAnalyzer restored from dict: no turn data", RNS.LOG_DEBUG)
 

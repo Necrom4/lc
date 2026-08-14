@@ -99,15 +99,12 @@ def test_estimate_message_tokens_text():
     assert analyzer._estimate_message_tokens({"role": "user", "content": "x" * 400}) == 102  # (400+10)/4
 
 
-def test_estimate_message_tokens_multimodal_documented_values():
-    """Pin down the *current* multimodal heuristic values.
+def test_estimate_message_tokens_multimodal_token_allowances():
+    """Multimodal media parts contribute token-level allowances applied
+    AFTER the character-to-token conversion.
 
-    NOTE/INCONSISTENCY: the code adds the image/video/audio allowances into
-    the character domain and then divides by CHARS_PER_TOKEN (4). The inline
-    comments state token-level estimates ("typically ~200-500 tokens" for an
-    image), but the effective result is 4x lower: ~78 tokens per image,
-    ~503 per video, ~253 per audio. If the comments reflect intent, the
-    allowances should be added post-division (or multiplied by CHARS_PER_TOKEN).
+    Text chars (3) + overhead(10) => int(13/4) = 3, then + token allowance:
+    image 300, video 2000, audio 1000.
     """
     analyzer = make_analyzer()
 
@@ -121,25 +118,26 @@ def test_estimate_message_tokens_multimodal_documented_values():
         {"type": "text", "text": "aud"},
         {"type": "input_audio", "input_audio": {"data": "base64stuff"}}]}
 
-    # 3 text chars + 300 allowance => (303+10)/4
-    assert analyzer._estimate_message_tokens(image_msg) == 78
-    # 3 text chars + 2000 allowance => (2003+10)/4
-    assert analyzer._estimate_message_tokens(video_msg) == 503
-    # 3 text chars + 1000 allowance => (1003+10)/4
-    assert analyzer._estimate_message_tokens(audio_msg) == 253
+    assert analyzer._estimate_message_tokens(image_msg) == 3 + analyzer.IMAGE_TOKENS   # 303
+    assert analyzer._estimate_message_tokens(video_msg) == 3 + analyzer.VIDEO_TOKENS   # 2003
+    assert analyzer._estimate_message_tokens(audio_msg) == 3 + analyzer.AUDIO_TOKENS   # 1003
 
-    # Compare against comment-intent values (~200-500 image tokens):
-    # 300 + 10 overhead + image 200..500 => would be ~510..810 if post-division
-    # The implementation returns 78, documenting the /4 discrepancy.
+    # Plain text unaffected by the allowance logic
+    assert analyzer._estimate_message_tokens({"role": "user", "content": "hello"}) == 3
+
+    # Multiple image parts each contribute their allowance
+    two_images = {"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}}]}
+    assert analyzer._estimate_message_tokens(two_images) == 2 + 2 * analyzer.IMAGE_TOKENS  # 602
 
 
-def test_record_turn_multimodal_attribution_is_zero_for_image_only():
-    """New image-only messages get ~0 tokens in proportional distribution.
+def test_record_turn_multimodal_attribution_weights_media_parts():
+    """Media parts carry token-equivalent character weight in the
+    proportional distribution, so image-bearing messages receive a share of
+    the prompt delta proportional to their real cost rather than ~zero.
 
-    NOTE/INCONSISTENCY: record_turn's char-based proportionality only counts
-    text parts (and floors at 1 char for content without text). An image-only
-    tool message therefore receives ~0 tokens of the prompt delta, and its
-    true embedding-token weight leaks proportionally onto sibling messages.
+    Weight of an image part = IMAGE_TOKENS * CHARS_PER_TOKEN = 1200 chars.
     """
     analyzer = make_analyzer()
     session = analyzer.session
@@ -159,10 +157,10 @@ def test_record_turn_multimodal_attribution_is_zero_for_image_only():
     session.turn_count += 1
 
     by_index = first_by_index(bd)
-    # new messages: image_tool (index 3), text_msg (index 4); delta = 300
-    # char counts: image_tool -> 16 text chars; text_msg -> 100 chars; total 116
-    assert by_index[3] == 41  # int(300 * 16/116)
-    assert by_index[4] == 258  # int(300 * 100/116)
+    # new messages: image_tool@3, text_msg@4; delta = 300
+    # weights: image_tool = 16 text chars + 1200 image = 1216; text_msg = 100
+    assert by_index[3] == 285
+    assert by_index[4] == 14
 
     # Same but with an image-only message (no text part at all), on a fresh
     # analyzer to keep new-message detection clean:
@@ -176,10 +174,9 @@ def test_record_turn_multimodal_attribution_is_zero_for_image_only():
                                 [S, U1, A1, image_only, text_msg])
 
     by_index2 = first_by_index(bd2)
-    # image_only -> 1 char (floor), text_msg -> 100 chars; delta = 300
-    # image_only: int(300 * 1/101) = 2  -- the image embedding weight is invisible
-    assert by_index2[3] == 2
-    assert by_index2[4] == 297  # int(300 * 100/101)
+    # weights: image_only = 1200 (image part, 0 text); text_msg = 100
+    assert by_index2[3] == 285
+    assert by_index2[4] == 14
 
 
 # ---------------------------------------------------------------------------
@@ -310,22 +307,21 @@ def test_shift_triggers_and_reconstructs_conversation():
     assert manager.cumulative_removed_tokens == 161
     assert manager.cumulative_removed_turns == 1  # U2 was in the removed range
 
-    # input_tokens recalculated from per-message values
-    # 40 (S) + 60 (U1) + 77 (notif, wrong - see drift test) + 6 (U3, heuristic) + 6 (A3) + 5 (U4)
-    assert session.input_tokens == 40 + 60 + 77 + 6 + 6 + 5
+    # input_tokens recalculated from coherent per-message values:
+    # 40 (S) + 60 (U1) + heur(notif) + 77 (U3 tracked) + 6 (A3) + 5 (U4)
+    notif_heur = analyzer._estimate_message_tokens(session.conversation[2])
+    assert session.input_tokens == 40 + 60 + notif_heur + 77 + 6 + 5
 
 
-def test_shift_indices_drift_by_notification_offset():
-    """NOTE/INCONSISTENCY: after a shift the analyzer's per-message indices
-    do not account for the notification message inserted into the new
-    conversation. Retained messages keep indices one lower than their actual
-    position, so per-message lookups return wrong values until the messages
-    are re-recorded as new.
+def test_shift_indices_account_for_notification_offset():
+    """After a shift the analyzer's per-message indices account for the
+    notification message inserted into the new conversation. Retained
+    messages keep tracked entries at their ACTUAL new positions, and the
+    notification does not collide with any tracked entry.
 
     Concrete: pre-shift U3 has a tracked delta entry (77) at index 5. The
-    shift retains U3, which lands at index 3 (after the notification at
-    index 2). rebuild_indices_after_shift moves its entry to index 2 (5-3),
-    which is actually the notification's position.
+    shift removes [2..5) and inserts the notification at index 2, so U3
+    lands at index 3. Its entry must move to 3 (5 - 3 + 1), not 2.
     """
     session, analyzer, manager = _build_shift_scenario(limit=350)
     session.conversation.append(U4)
@@ -333,17 +329,18 @@ def test_shift_indices_drift_by_notification_offset():
 
     # New conversation: [S@0, U1@1, notification@2, U3@3, A3@4, U4@5]
     assert session.conversation[3] is U3
+    notification = session.conversation[2]
 
-    # U3's tracked count (77) is now found at index 2 (the notification slot),
-    # and the notification returns U3's old count instead of a heuristic.
-    assert analyzer.get_message_token_count(2) == 77  # WRONG: notification should be ~22
-    # U3 at actual index 3 has no entry (its entry drifted to 2), so the
-    # lookup falls back to a heuristic instead of the tracked 77.
-    assert analyzer.get_message_token_count(3) == 6  # heuristic (14+10)/4
+    # The notification slot returns a heuristic for the notification itself,
+    # not U3's tracked count.
+    assert analyzer.get_message_token_count(2) == analyzer._estimate_message_tokens(notification)
+    # U3 at its actual index returns its tracked (delta-derived) count.
+    assert analyzer.get_message_token_count(3) == 77
 
-    # recalculate_from_messages therefore produces a distorted total:
-    # 40 (S) + 60 (U1) + 77 (notif, wrong) + 6 (U3, heuristic) + 6 (A3) + 5 (U4)
-    assert analyzer.recalculate_from_messages(session.conversation) == 194
+    # recalculate_from_messages totals coherent per-message values:
+    # 40 (S) + 60 (U1) + heur(notif) + 77 (U3) + 6 (A3) + 5 (U4)
+    expected = 40 + 60 + analyzer._estimate_message_tokens(notification) + 77 + 6 + 5
+    assert analyzer.recalculate_from_messages(session.conversation) == expected
 
 
 def test_no_churn_after_shift_when_turn_records():
@@ -401,48 +398,68 @@ def test_should_shift_boundaries():
 # Session resume (serialization round-trip)
 # ---------------------------------------------------------------------------
 
-def test_from_dict_reset_resume_overcounts():
-    """NOTE/INCONSISTENCY: _last_conversation_length is not serialized and
-    resets to 0 on resume. Until the first new turn is recorded, every
-    conversation message is treated as 'new', so estimate_current_tokens
-    adds heuristic estimates for the ENTIRE conversation on top of the exact
-    last prompt anchor - potentially triggering a premature shift on resume
-    for sessions near the context limit."""
+def test_from_dict_restores_last_conversation_length():
+    """_last_conversation_length is persisted, so a resumed session does not
+    treat the whole conversation as "new": the first pre-turn estimate is
+    exact anchor + heuristics for only the unrecorded tail (final reply +
+    new user message), and the first record's delta is attributed only to
+    genuinely new messages."""
     session, analyzer, _ = _build_shift_scenario(limit=100000)
     session.conversation = list(FULL_CONV)
 
     data = analyzer.to_dict()
+    assert isinstance(data, dict)
+    assert data["last_conversation_length"] == 6  # last snapshot [S,U1,A1,U2,A2,U3]
+
     restored_session = FakeSession(session_id="resumed-0001", limit=100000)
     restored_session.conversation = list(FULL_CONV)
     restored = ContextAnalyzer.from_dict(restored_session, data)
 
     assert restored._last_prompt_tokens == 340
-    assert restored._last_conversation_length == 0  # not serialized
+    assert restored._last_conversation_length == 6
 
     # Resume: user appends U4, shift check runs BEFORE any new record.
     restored_session.conversation.append(U4)
     estimate = restored.estimate_current_tokens(restored_session.conversation)
 
-    # True context ≈ 340 (recorded prompt) + A3 (~6) + U4 (~5) + A4? (none yet)
+    # True context = 340 (recorded prompt) + A3 + U4 (only these are new)
     true_context = 340 + restored._estimate_message_tokens(A3) + restored._estimate_message_tokens(U4)
     assert true_context == 351
+    assert estimate == true_context  # no double-count of the full history
 
-    # Actual estimate adds heuristics for ALL 8 messages on top of the anchor:
-    # 340 + sum(heuristics for S,U1,A1,U2,A2,U3,A3,U4)
-    heur_all = sum(restored._estimate_message_tokens(m) for m in [S, U1, A1, U2, A2, U3, A3, U4])
-    assert estimate == 340 + heur_all
-    assert estimate > true_context
-    # For a 351-limit session this is the difference between shifting and not:
-    assert estimate >= 351 and true_context == 351  # borderline at exactly the limit
-
-    # First post-resume record misattributes the delta across the whole
-    # conversation (new_message_count == len(conversation)).
-    snapshot = list(restored_session.conversation) + [{"role": "assistant", "content": "resumed-reply"}]
+    # First post-resume record: the recorded snapshot is the model-call
+    # state (the reply is appended to the conversation only afterwards), so
+    # delta is attributed only to [A3@6, U4@7].
+    snapshot = list(restored_session.conversation)  # excludes the reply
     bd = restored.record_turn({"prompt_tokens": 380, "completion_tokens": 25, "total_tokens": 405}, snapshot)
-    assert len(bd.message_tokens) == len(snapshot) + 1  # all 9 + completion entry
-    # Every message got a proportional share of delta=40, including ancient ones:
     by_index = first_by_index(bd)
-    assert by_index[0] > 0  # system prompt got a share of the new-turn delta
+    # new_count = 2; delta = 40 over A3 (15 chars) + U4 (13 chars) = 28
+    assert by_index[6] == 21  # int(40 * 15/28)
+    assert by_index[7] == 18  # int(40 * 13/28)
+    # System prompt and other old messages received no share of this delta
+    assert 0 not in by_index
+
+
+def test_from_dict_legacy_list_format_derives_length():
+    """Legacy sessions (list-format context_analysis) restore
+    _last_conversation_length from the highest tracked message index, which
+    equals the snapshot length in normal flows."""
+    session, analyzer, _ = _build_shift_scenario(limit=100000)
+    session.conversation = list(FULL_CONV)
+
+    legacy = analyzer.to_dict()["turns"]  # old format: bare list of breakdowns
+    assert isinstance(legacy, list)
+
+    restored_session = FakeSession(session_id="resumed-0002", limit=100000)
+    restored_session.conversation = list(FULL_CONV)
+    restored = ContextAnalyzer.from_dict(restored_session, legacy)
+
+    assert restored._last_prompt_tokens == 340
+    assert restored._last_conversation_length == 6  # derived from max index + 1
+
+    restored_session.conversation.append(U4)
+    estimate = restored.estimate_current_tokens(restored_session.conversation)
+    assert estimate == 340 + restored._estimate_message_tokens(A3) + restored._estimate_message_tokens(U4)
 
 
 if __name__ == "__main__":
