@@ -72,13 +72,17 @@ def list_sessions(config: Config) -> int:
         print("No sessions found.")
         return 0
     
-    print(f"{'Name':<20} {'ID':<36} {'Msgs':<6} {'Tokens':<10} {'Updated':<16} {'Directory'}")
-    print("-" * 120)
+    print(f"{'Session':<36} {'Msgs':<6} {'Tokens':<10} {'Updated':<16}")
+    print("-" * (36 + 1 + 6 + 1 + 10 + 1 + 16))
 
     for session in sessions:
-        session_name = session.get("name", "") or ""
-        name = session_name[:18]
-        sid = session.get("session_id", "")[:36]
+        # Show the session name if set, otherwise the session ID.
+        # Render width is capped at the full session ID length.
+        name = session.get("name") or ""
+        sid = session.get("session_id", "")
+        display = name or sid
+        if len(display) > 36: display = display[:35] + "…"
+
         msg_count = len([m for m in session.get("conversation", []) if m.get("role") in ("user", "assistant")])
         updated = session.get("updated_at", 0)
 
@@ -90,8 +94,7 @@ def list_sessions(config: Config) -> int:
         try:    time_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(updated))
         except: time_str = "unknown"
 
-        working_dir = session.get("working_dir", "")[:30]
-        print(f"{name:<20} {sid:<36} {msg_count:<6} {tokens_str:<10} {time_str:<16} {working_dir}")
+        print(f"{display:<36} {msg_count:<6} {tokens_str:<10} {time_str:<16}")
 
     return 0
 

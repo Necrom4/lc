@@ -78,21 +78,25 @@ def test_format_token_count():
 
 
 def test_token_stats_line():
+    from lc.planes import TTYRenderer
+
     s = make_fake_session(inp=89000, limit=250000)
-    assert s._token_stats_line() == "89K/250K - 36%"
+    assert s._token_stats_line(formatting=False) == "89K/250K - 36%"
+    # Default (terminal) formatting wraps the line in DIM
+    assert s._token_stats_line() == f"{TTYRenderer.DIM}89K/250K - 36%{TTYRenderer.DIM}"
 
     s = make_fake_session(inp=512, limit=250000)
-    assert s._token_stats_line() == "512/250K - 0%"
+    assert s._token_stats_line(formatting=False) == "512/250K - 0%"
 
     # Missing configured limit falls back to 128000
     s = make_fake_session(inp=64000)
     s.config.model = {}
     s.get_model_config = lambda model_name=None: {}
-    assert s._token_stats_line() == "64K/128K - 50%"
+    assert s._token_stats_line(formatting=False) == "64K/128K - 50%"
 
     # Zero input tokens -> 0% and "0"
     s = make_fake_session(inp=0, total=0, outp=0)
-    assert s._token_stats_line() == "0/250K - 0%"
+    assert s._token_stats_line(formatting=False) == "0/250K - 0%"
 
 
 # ---------------------------------------------------------------------------
@@ -106,33 +110,33 @@ def test_resume_summary_full_stats_when_enabled():
         s._display_resume_context()
     out = buf.getvalue()
 
-    assert "Tokens: 143,221 (139,112 in / 4,109 out)" in out
-    assert "Context: 139K/250K - 56%" in out  # round(139112/250000*100)
-    assert "Messages: 4 |" in out
+    assert "Resuming Session: resumed-01..." in out
+    assert " Messages: 4 | Tokens: 143,221 (139,112 in / 4,109 out) | Tools: 3 | Turns: 7" in out
+    assert " Context: 139K/250K - 56%" in out  # round(139112/250000*100)
 
 
-def test_resume_summary_legacy_format_when_disabled():
+def test_resume_summary_tokens_omitted_when_disabled():
     s = make_fake_session(token_stats=False)
     buf = io.StringIO()
     with redirect_stdout(buf):
         s._display_resume_context()
     out = buf.getvalue()
 
-    assert "Tokens: 143,221" in out
-    assert "in / " not in out
+    assert " Messages: 4 | Tools: 3 | Turns: 7" in out
+    assert "Tokens:" not in out
     assert "Context:" not in out
-    assert "Messages: 4 |" in out
 
 
-def test_resume_summary_no_tokens_shows_dash():
-    # No recorded usage: identical to legacy "Tokens: -" behavior
+def test_resume_summary_tokens_omitted_when_no_usage():
+    # No recorded usage: token info is omitted entirely
     s = make_fake_session(token_stats=True, total=0, inp=0, outp=0)
     buf = io.StringIO()
     with redirect_stdout(buf):
         s._display_resume_context()
     out = buf.getvalue()
 
-    assert "Tokens: -" in out
+    assert " Messages: 4 | Tools: 3 | Turns: 7" in out
+    assert "Tokens:" not in out
     assert "Context:" not in out
 
 
