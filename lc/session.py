@@ -570,34 +570,52 @@ class Session:
     # Direct command-line interaction #
     ###################################
 
+    def _format_token_count(self, count: int) -> str:
+        if count >= 1_000_000: return f"{count/1_000_000:.1f}M"
+        if count >= 1_000:     return f"{round(count/1_000)}K"
+        return str(count)
+
+    def _context_limit(self) -> int:
+        try: return self.get_model_config().get("context_limit", 128000)
+        except Exception: return 128000
+
+    def _token_stats_line(self, formatting=True) -> str:
+        limit = self._context_limit()
+        pct = round(self.input_tokens * 100 / limit) if limit > 0 else 0
+        td = TTYRenderer.DIM if formatting else ""
+        tr = TTYRenderer.DIM if formatting else ""
+        return f"{td}{self._format_token_count(self.input_tokens)}/{self._format_token_count(limit)} - {pct}%{tr}"
+
     def _display_resume_context(self) -> None:
         import shutil
         
         # Header
-        print(f"\n{'─' * 60}")
-        print(f"  Resuming Session: {self.session_name or self.session_id[:8]}...")
-        print(f"{'─' * 60}")
+        print(f"Resuming Session: {self.session_name or self.session_id}...\n")
         
         # Metadata
         msg_count = len([m for m in self.conversation if m.get("role") in ("user", "assistant")])
         tool_count = self.tool_call_count
 
-        token_info = f"Tokens: {self.total_tokens:,}" if self.total_tokens else "Tokens: -"
-        print(f"  Messages: {msg_count} | {token_info} | Tools: {tool_count} | Turns: {self.turn_count}")
+        if self.config.display.get("token_stats", True) and self.total_tokens:
+            token_info = f" | Tokens: {self.total_tokens:,} ({self.input_tokens:,} in / {self.output_tokens:,} out)"
+            print(f" Messages: {msg_count}{token_info} | Tools: {tool_count} | Turns: {self.turn_count}")
+            print(f" Context: {self._token_stats_line(formatting=False)}")
+        else:
+            print(f" Messages: {msg_count} | Tools: {tool_count} | Turns: {self.turn_count}")
         
         # Working directory warning
         current_dir = Path.cwd()
         if current_dir != self.working_dir:
-            print(f"\n  ⚠ Working directory differs!")
-            print(f"    Session: {self.working_dir}")
-            print(f"    Current: {current_dir}")
+            print(f"\n ⚠ Working directory differs!")
+            print(  f"    Session: {self.working_dir}")
+            print(  f"    Current: {current_dir}")
         
         # Recent context
         non_system_msgs = [m for m in self.conversation if m.get("role") != "system"]
         
         if len(non_system_msgs) > self.CONTEXT_PREVIEW_MESSAGES:
             skipped = len(non_system_msgs) - self.CONTEXT_PREVIEW_MESSAGES
-            print(f"\n  (... {skipped} previous messages)")
+            print(f"\n (... {skipped} previous messages)")
         
         # Show recent messages
         recent = non_system_msgs[-self.CONTEXT_PREVIEW_MESSAGES:]
@@ -605,26 +623,27 @@ class Session:
             role = msg.get("role", "unknown")
             content = str(msg.get("content", ""))
             tool_calls = msg.get("tool_calls", [])
+            mlim = 64
             
             if role == "user":
-                preview = content[:100] + "..." if len(content) > 100 else content
-                print(f"\n  [You]: {preview}")
+                preview = content[:mlim] + "..." if len(content) > mlim else content
+                print(f" [You]: {preview}")
             
             elif role == "assistant":
                 if tool_calls:
                     for tc in tool_calls:
                         fn = tc.get("function", {})
                         name = fn.get("name", "unknown")
-                        print(f"\n  [Tool]: {name}")
+                        print(f" [Tool]: {name}")
                 elif content:
-                    preview = content[:100].replace('\n', ' ') + "..." if len(content) > 100 else content
-                    print(f"\n  [lc]: {preview}")
+                    preview = content[:mlim].replace('\n', ' ') + "..." if len(content) > mlim else content
+                    print(f" [lc]: {preview}")
             
             elif role == "tool":
-                result_preview = content[:80].replace('\n', ' ') + "..." if len(content) > 80 else content
+                result_preview = content[:mlim].replace('\n', ' ') + "..." if len(content) > mlim else content
                 print(f"  → {result_preview}")
-        
-        print(f"\n{'─' * 60}\n")
+
+        print()
 
     def run_interactive(self, gate_level: Optional[int] = None) -> int:
         if self._is_resumed: self._display_resume_context()
@@ -656,6 +675,7 @@ class Session:
                 if hasattr(editor, "captured_audio") and editor.captured_audio:
                     self._handle_direct_audio(editor.captured_audio, gate_level=gate_level)
                     editor.captured_audio = None
+                    if self.config.display.get("token_stats", True) and self.total_tokens: print(f"\n{self._token_stats_line()}")
                     print(f"\n")
                     continue
 
@@ -667,7 +687,9 @@ class Session:
                 else:
                     result = self.execute(user_input, gate_level=gate_level)
                     if result.error: print(f"\nError: {result.error}", file=sys.stderr)
-                    else: print(f"\n")
+                    else:
+                        if self.config.display.get("token_stats", True) and self.total_tokens: print(f"\n\n{self._token_stats_line()}")
+                        else: print(f"\n")
                 
             except KeyboardInterrupt: print("\nUse 'exit' to quit.")
             except EOFError:

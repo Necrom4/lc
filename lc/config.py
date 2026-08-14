@@ -74,6 +74,7 @@ class Config:
             if not "show_reasoning"  in data.get("display", {}): data["display"]["show_reasoning"]  = False
             if not "stream_output"   in data.get("display", {}): data["display"]["stream_output"]   = True
             if not "render_markdown" in data.get("display", {}): data["display"]["render_markdown"] = True
+            if not "token_stats"     in data.get("display", {}): data["display"]["token_stats"]     = True
             if not "tts"             in data.get("display", {}): data["display"]["tts"]             = False
             if not "stt"             in data.get("display", {}): data["display"]["stt"]             = False
             if not "player_backend"  in data.get("display", {}): data["display"]["player_backend"]  = "lxst"
@@ -314,6 +315,7 @@ global_history = boolean
 [display]
 show_reasoning = boolean
 stream_output = boolean
+token_stats = boolean
 tts = boolean
 stt = boolean
 
@@ -432,6 +434,7 @@ DEFAULT_CONFIG = """
   show_reasoning = no
   stream_output = yes
   render_markdown = yes
+  token_stats = yes
   tts = no
   stt = no
 
