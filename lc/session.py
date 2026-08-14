@@ -515,7 +515,9 @@ class Session:
             self.conversation.append({"role": "user", "content": command})
 
             shifted, shift_msg = self._check_and_shift_context()
-            if shifted: RNS.log(f"Context shift performed: {shift_msg}", RNS.LOG_INFO)
+            if shifted:
+                RNS.log(f"Context shift performed: {shift_msg}", RNS.LOG_INFO)
+                if self.control_plane: self.control_plane.event_context_shifted(shift_msg)
 
             try:
                 model_backend = self._create_model_backend()

@@ -287,6 +287,10 @@ class TTYRenderer:
         self._spinner_shown = True
         self.write(f"\r{self.SYSTEM_ICON} {self.THINKING_ICON} Processing prompt...", end="")
 
+    def event_context_shifted(self, shift_msg="") -> None:
+        if not self._is_tty(): return
+        self.write(f"{self.CYAN}{shift_msg}{self.RESET}\n\n")
+
     def event_prepare_tool(self) -> None:
         if not self._is_tty(): return
         self._guard_reasoning()
