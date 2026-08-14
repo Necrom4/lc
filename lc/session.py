@@ -557,6 +557,10 @@ class Session:
 
         except Exception as e:
             print(f"\nError: {e}", file=sys.stderr)
+
+    def _context_limit(self) -> int:
+        try: return self.get_model_config().get("context_limit", 128000)
+        except Exception: return 128000
     
     ######################
     # Persistent daemon  #
@@ -569,22 +573,6 @@ class Session:
     ###################################
     # Direct command-line interaction #
     ###################################
-
-    def _format_token_count(self, count: int) -> str:
-        if count >= 1_000_000: return f"{count/1_000_000:.1f}M"
-        if count >= 1_000:     return f"{round(count/1_000)}K"
-        return str(count)
-
-    def _context_limit(self) -> int:
-        try: return self.get_model_config().get("context_limit", 128000)
-        except Exception: return 128000
-
-    def _token_stats_line(self, formatting=True) -> str:
-        limit = self._context_limit()
-        pct = round(self.input_tokens * 100 / limit) if limit > 0 else 0
-        td = TTYRenderer.DIM if formatting else ""
-        tr = TTYRenderer.DIM if formatting else ""
-        return f"{td}{self._format_token_count(self.input_tokens)}/{self._format_token_count(limit)} - {pct}%{tr}"
 
     def _display_resume_context(self) -> None:
         import shutil
@@ -599,7 +587,7 @@ class Session:
         if self.config.display.get("token_stats", True) and self.total_tokens:
             token_info = f" | Tokens: {self.total_tokens:,} ({self.input_tokens:,} in / {self.output_tokens:,} out)"
             print(f" Messages: {msg_count}{token_info} | Tools: {tool_count} | Turns: {self.turn_count}")
-            print(f" Context: {self._token_stats_line(formatting=False)}")
+            print(f" Context: {TTYRenderer._token_stats_line(self, formatting=False)}")
         else:
             print(f" Messages: {msg_count} | Tools: {tool_count} | Turns: {self.turn_count}")
         
@@ -675,7 +663,7 @@ class Session:
                 if hasattr(editor, "captured_audio") and editor.captured_audio:
                     self._handle_direct_audio(editor.captured_audio, gate_level=gate_level)
                     editor.captured_audio = None
-                    if self.config.display.get("token_stats", True) and self.total_tokens: print(f"\n{self._token_stats_line()}")
+                    if self.config.display.get("token_stats", True) and self.total_tokens: print(f"\n{TTYRenderer._token_stats_line(self)}")
                     print(f"\n")
                     continue
 
@@ -688,7 +676,7 @@ class Session:
                     result = self.execute(user_input, gate_level=gate_level)
                     if result.error: print(f"\nError: {result.error}", file=sys.stderr)
                     else:
-                        if self.config.display.get("token_stats", True) and self.total_tokens: print(f"\n\n{self._token_stats_line()}")
+                        if self.config.display.get("token_stats", True) and self.total_tokens: print(f"\n\n{TTYRenderer._token_stats_line(self)}")
                         else: print(f"\n")
                 
             except KeyboardInterrupt: print("\nUse 'exit' to quit.")

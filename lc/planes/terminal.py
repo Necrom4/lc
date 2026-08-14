@@ -250,17 +250,22 @@ class TTYRenderer:
         self._guard_content()
 
         is_error = result.startswith("Error:") or result.startswith("[Invalid") or result.startswith("[Could not")
+
+        if self.session.config.display.get("token_stats", True):
+            estimate = int(len(result)/3.75) if modality == "text" else 2000
+            ts = f" {self.DIM}~{self._format_token_count(estimate)}:"
+        else: ts = ":"
         
         # Handle non-text modalities with placeholder
         if modality != "text":
-            if is_error: self.write(f"\n{self.RED}✗ Result:{self.RESET} {result}\n")
-            else:        self.write(f"\n{self.GREEN}✓ Result:{self.RESET} ({modality} data)\n")
+            if is_error: self.write(f"\n{self.RED}✗ Result{ts}{self.RESET} {result}\n")
+            else:        self.write(f"\n{self.GREEN}✓ Result{ts}{self.RESET} ({modality} data)\n")
             return
 
         else:
             display = self._compact_multiline(result)
-            if is_error: self.write(f"\n{self.RED}✗ Result:{self.RESET} {display}{self.RESET}\n\n")
-            else:        self.write(f"\n{self.GREEN}✓ Result:{self.RESET} {display}{self.RESET}\n\n")
+            if is_error: self.write(f"\n{self.RED}✗ Result{ts}{self.RESET} {display}{self.RESET}\n\n")
+            else:        self.write(f"\n{self.GREEN}✓ Result{ts}{self.RESET} {display}{self.RESET}\n\n")
     
     def event_error(self, message: str) -> None:
         if not self._is_tty(): return
@@ -725,6 +730,22 @@ class TTYRenderer:
     def format_markdown(self, text: str) -> str:
         if self._render_markdown and self._md_formatter: return self._md_formatter.format_block(text)
         return text
+
+    @staticmethod
+    def _format_token_count(count: int) -> str:
+        if count >= 1_000_000: return f"{count/1_000_000:.1f}M"
+        if count >= 1_000:     return f"{round(count/1_000)}K"
+        return str(count)
+
+    @staticmethod
+    def _token_stats_line(session, formatting=True, add=0, fixed=None, estimated=False) -> str:
+        tokens = session.input_tokens if not fixed else fixed
+        limit = session._context_limit()
+        pct = round((session.input_tokens+add) * 100 / limit) if limit > 0 else 0
+        td = TTYRenderer.DIM if formatting else ""
+        tr = TTYRenderer.DIM if formatting else ""
+        te = "~" if estimated else ""
+        return f"{td}{te}{TTYRenderer._format_token_count(tokens)}/{TTYRenderer._format_token_count(limit)}, {pct}%{tr}"
 
     def _guard_reasoning(self):
         if self.show_reasoning and self._in_reasoning:
