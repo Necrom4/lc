@@ -8,6 +8,7 @@ from typing import List, Dict, Any, Optional, Iterator, Callable, TYPE_CHECKING
 from lc.config import Config
 from lc.toolkit import Context
 from lc.quirks import get_quirk_registry
+from lc.models.base import InterruptedGeneration
 
 if TYPE_CHECKING: from lc.session import Session
 
@@ -36,6 +37,7 @@ class Agent:
         self._turn_last_call_conversation = None
 
         response = self._call_model(tools)
+        if response is None: return "" # The generation was interrupted by the operator
         output = self._process_response(response, checkpoint_callback=checkpoint_callback)
 
         # Aggregate usage from all model calls made during this turn and
@@ -120,6 +122,20 @@ class Agent:
             
             return response
 
+        except InterruptedGeneration as e:
+            if self.session.control_plane.stream_response:
+                self.session.control_plane.event_finalize_stream()
+
+            retention = getattr(self.session.control_plane, "event_interrupt_retention", None)
+            if retention and retention(e):
+                self._persist_interrupted_generation(e)
+                # Signal the caller to abort the turn gracefully (the partial
+                # output has been persisted, so we drop back to the prompt).
+                return None
+
+            # Operator declined retention, follow normal interrupt path
+            raise
+
         except Exception as e:
             # Ensure stream is finalized even on error
             if self.session.control_plane.stream_response:
@@ -143,54 +159,72 @@ class Agent:
             
             assistant_msg = { "role": "assistant", "content": content, "tool_calls": tool_calls }
             if reasoning_content: assistant_msg["reasoning_content"] = reasoning_content
-            self.session.conversation.append(assistant_msg)
-            self.session.control_plane.event_response(content, reasoning_content)
 
-            for tool_call in tool_calls:
-                if checkpoint_callback: checkpoint_callback()
-                result, modality = self._execute_tool_call(tool_call)
+            tool_results_appended = 0
+            try:
+                self.session.conversation.append(assistant_msg)
+                self.session.control_plane.event_response(content, reasoning_content)
 
-                if modality == "image":
-                    if not self.model.config["vision"]:
-                        self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                          "name": tool_call.get("function", {}).get("name"), "content": "[Cannot display image, vision not enabled]"})
-                    else:
-                        image_content = self._create_image_content(result, tool_call)
-                        if image_content:
+                for tool_call in tool_calls:
+                    if checkpoint_callback: checkpoint_callback()
+                    result, modality = self._execute_tool_call(tool_call)
+
+                    if modality == "image":
+                        if not self.model.config["vision"]:
                             self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                              "name": tool_call.get("function", {}).get("name"), "content": image_content})
+                                                              "name": tool_call.get("function", {}).get("name"), "content": "[Cannot display image, vision not enabled]"})
                         else:
+                            image_content = self._create_image_content(result, tool_call)
+                            if image_content:
+                                self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                                  "name": tool_call.get("function", {}).get("name"), "content": image_content})
+                            else:
+                                self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                                  "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load image]"})
+                    elif modality == "video":
+                        if not self.model.config.get("video"):
                             self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                              "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load image]"})
-                elif modality == "video":
-                    if not self.model.config.get("video"):
-                        self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                          "name": tool_call.get("function", {}).get("name"), "content": "[Cannot display video, video not enabled]"})
-                    else:
-                        video_content = self._create_video_content(result, tool_call)
-                        if video_content:
-                            self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                              "name": tool_call.get("function", {}).get("name"), "content": video_content})
+                                                              "name": tool_call.get("function", {}).get("name"), "content": "[Cannot display video, video not enabled]"})
                         else:
+                            video_content = self._create_video_content(result, tool_call)
+                            if video_content:
+                                self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                                  "name": tool_call.get("function", {}).get("name"), "content": video_content})
+                            else:
+                                self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                                  "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load video]"})
+                    elif modality == "audio":
+                        if not self.model.config.get("audio"):
                             self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                              "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load video]"})
-                elif modality == "audio":
-                    if not self.model.config.get("audio"):
-                        self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                          "name": tool_call.get("function", {}).get("name"), "content": "[Cannot play audio, audio not enabled]"})
-                    else:
-                        audio_content = self._create_audio_content(result, tool_call)
-                        if audio_content:
-                            self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                              "name": tool_call.get("function", {}).get("name"), "content": audio_content})
+                                                              "name": tool_call.get("function", {}).get("name"), "content": "[Cannot play audio, audio not enabled]"})
                         else:
-                            self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                              "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load audio]"})
-                else:
-                    self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
-                                                      "name": tool_call.get("function", {}).get("name"), "content": result})
-                        
+                            audio_content = self._create_audio_content(result, tool_call)
+                            if audio_content:
+                                self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                                  "name": tool_call.get("function", {}).get("name"), "content": audio_content})
+                            else:
+                                self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                                  "name": tool_call.get("function", {}).get("name"), "content": "[Failed to load audio]"})
+                    else:
+                        self.session.conversation.append({"role": "tool", "tool_call_id": tool_call.get("id"),
+                                                          "name": tool_call.get("function", {}).get("name"), "content": result})
+
+                    tool_results_appended += 1
+
+            except KeyboardInterrupt:
+                # The operator interrupted while one or more tool calls were
+                # in flight, so no tool result was received for them.
+                # Incomplete tool calls must not be persisted. Roll back the
+                # assistant message and any partial results already appended.
+                rollback_start = len(self.session.conversation) - 1 - tool_results_appended
+                del self.session.conversation[rollback_start:]
+                try: self.session.save()
+                except Exception as e: RNS.log(f"Could not save session after tool call rollback: {e}", RNS.LOG_WARNING)
+                RNS.log("Rolled back incomplete tool call(s) after operator interrupt", RNS.LOG_WARNING)
+                raise
+
             final_response = self._call_model(self._get_all_tools())
+            if final_response is None: return ""
             return self._process_response(final_response, checkpoint_callback=checkpoint_callback)
         
         # No tool calls - just content response
@@ -204,6 +238,33 @@ class Agent:
         
         return content
     
+    def _persist_interrupted_generation(self, interrupted: InterruptedGeneration) -> None:
+        content = interrupted.content or ""
+        reasoning = interrupted.reasoning_content or ""
+        dropped_tool_calls = bool(interrupted.tool_calls)
+
+        marker = " [interrupted]"
+
+        if content:
+            content = content.rstrip() + marker
+        elif reasoning:
+            # Interrupted during the reasoning phase
+            content = "[interrupted]"
+            reasoning = reasoning.rstrip() + marker
+        else:
+            # Interrupted before any output was generated at all
+            content = "[interrupted]"
+
+        assistant_msg = { "role": "assistant", "content": content }
+        if reasoning: assistant_msg["reasoning_content"] = reasoning
+
+        self.session.conversation.append(assistant_msg)
+        self.session.save()
+
+        if self.session.control_plane:
+            notify = getattr(self.session.control_plane, "event_interrupted_retained", None)
+            if notify: notify(dropped_tool_calls)
+
     # Built-in toolkit prefixes that bypass skill gating
     BUILTIN_TOOLKIT_PREFIXES = {"Filesystem", "Shell", "Cryptography"}
     

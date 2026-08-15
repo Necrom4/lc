@@ -5,6 +5,15 @@
 import json
 from typing import List, Dict, Any, Optional, Iterator
 
+
+class InterruptedGeneration(KeyboardInterrupt):
+    def __init__(self, content: str = "", reasoning_content: str = "", tool_calls: Optional[List[Dict[str, Any]]] = None):
+        super().__init__("Generation interrupted by operator")
+        self.content = content
+        self.reasoning_content = reasoning_content
+        self.tool_calls = tool_calls or []
+
+
 class ModelBackend:
     """Abstract base for model backends."""
     

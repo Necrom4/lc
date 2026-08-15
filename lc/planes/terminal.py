@@ -227,6 +227,34 @@ class TTYRenderer:
             print()
             return False
 
+    def event_interrupt_retention(self, interrupted) -> bool:
+        if not self.can_prompt: return False
+        self._cleanup_interrupted_display()
+
+        content_len   = len(interrupted.content or "")
+        reasoning_len = len(interrupted.reasoning_content or "")
+        tool_calls    = interrupted.tool_calls or []
+
+        summary_parts = []
+        if content_len:   summary_parts.append(f"{content_len} characters of output")
+        if reasoning_len: summary_parts.append(f"{reasoning_len} characters of reasoning")
+        if tool_calls:    summary_parts.append("a tool call in progress")
+        summary = ", ".join(summary_parts) if summary_parts else "no generated output yet"
+
+        try:
+            response = input("⚠ Interrupted. Retain in-progress output? [y/N] ").strip().lower()
+            return response in ('y', 'yes')
+
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+
+    def event_interrupted_retained(self, tool_calls_dropped: bool = False) -> None:
+        if not self._is_tty(): return
+        note = "Partial response retained"
+        # if tool_calls_dropped: note += " (in-progress tool call not retained)"
+        self.write(f"{self.DIM}⚙ {note}{self.RESET}", end="")
+
     def event_tool_call(self, tool_name: str, arguments: dict) -> None:
         if not self._is_tty(): return
         if not self.stream_response: self.clear_thinking()
@@ -750,6 +778,20 @@ class TTYRenderer:
         tr = TTYRenderer.DIM if formatting else ""
         te = "~" if estimated else ""
         return f"{td}{te}{TTYRenderer._format_token_count(tokens)}/{TTYRenderer._format_token_count(limit)}, {pct}%{tr}"
+
+    def _cleanup_interrupted_display(self) -> None:
+        if not self._is_tty(): return
+
+        if self._spinner_shown: self.clear_thinking()
+        if self._last_streamed == "preparing": self._guard_preparing()
+        if self._in_reasoning:
+            # Ends the reasoning block and resets formatting
+            self._guard_reasoning()
+        if self._last_streamed == "content":
+            # Terminate the partial content line
+            self.write("\n", end="")
+        self._last_streamed = None
+        if self._md_streamer: self._md_streamer.reset()
 
     def _guard_reasoning(self):
         if self.show_reasoning and self._in_reasoning:

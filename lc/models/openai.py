@@ -10,6 +10,7 @@ import urllib.error
 from typing import List, Dict, Any, Optional, Callable
 
 from lc.models import ModelBackend
+from lc.models.base import InterruptedGeneration
 
 
 class OpenAIBackend(ModelBackend):
@@ -222,63 +223,70 @@ class OpenAIBackend(ModelBackend):
 
         chunk_callback("status", "request_sent")
         
-        for line in response:
-            line = line.decode('utf-8').strip()
-            if not line: continue
-            
-            if line.startswith('data: '):
-                data_str = line[6:]
-                if data_str == '[DONE]': break
+        try:
+            for line in response:
+                line = line.decode('utf-8').strip()
+                if not line: continue
                 
-                try: data = json.loads(data_str)
-                except json.JSONDecodeError: continue
-                
-                # Capture usage if present. The usage-bearing final chunk
-                # carries an empty choices array, so this must happen before
-                # the choices guard below.
-                if "usage" in data: final_usage = data["usage"]
-                
-                choices = data.get("choices", [])
-                if not choices: continue
-                
-                choice = choices[0]
-                delta = choice.get("delta", {})
-                
-                # Content chunks
-                if delta.get("content"):
-                    content_delta = delta["content"]
-                    accumulated_content += content_delta
-                    chunk_callback("content", content_delta)
-                # Reasoning content chunks
-                if delta.get("reasoning_content"):
-                    reasoning_delta = delta["reasoning_content"]
-                    accumulated_reasoning += reasoning_delta
-                    chunk_callback("reasoning", reasoning_delta )
-                
-                # Tool call chunks
-                if delta.get("tool_calls"):
-                    tool_calls_delta = delta["tool_calls"]
-                    for tc_delta in tool_calls_delta:
-                        index = tc_delta.get("index")
-                        
-                        if index not in tool_calls_by_index:
-                            tool_calls_by_index[index] = { "id": tc_delta.get("id"),
-                                                           "type": tc_delta.get("type"),
-                                                           "function": {"name": "", "arguments": ""} }
-                        
-                        accumulated_tool_call = tool_calls_by_index[index]
-                        
-                        # Merge id and type if present
-                        if tc_delta.get("id"): accumulated_tool_call["id"] = tc_delta["id"]
-                        if tc_delta.get("type"): accumulated_tool_call["type"] = tc_delta["type"]
-                        
-                        # Merge function fields
-                        if "function" in tc_delta:
-                            func = tc_delta["function"]
-                            if func.get("name"): accumulated_tool_call["function"]["name"] += func["name"]
-                            if func.get("arguments"): accumulated_tool_call["function"]["arguments"] += func["arguments"]
+                if line.startswith('data: '):
+                    data_str = line[6:]
+                    if data_str == '[DONE]': break
+                    
+                    try: data = json.loads(data_str)
+                    except json.JSONDecodeError: continue
+                    
+                    # Capture usage if present. The usage-bearing final chunk
+                    # carries an empty choices array, so this must happen before
+                    # the choices guard below.
+                    if "usage" in data: final_usage = data["usage"]
+                    
+                    choices = data.get("choices", [])
+                    if not choices: continue
+                    
+                    choice = choices[0]
+                    delta = choice.get("delta", {})
+                    
+                    # Content chunks
+                    if delta.get("content"):
+                        content_delta = delta["content"]
+                        accumulated_content += content_delta
+                        chunk_callback("content", content_delta)
+                    # Reasoning content chunks
+                    if delta.get("reasoning_content"):
+                        reasoning_delta = delta["reasoning_content"]
+                        accumulated_reasoning += reasoning_delta
+                        chunk_callback("reasoning", reasoning_delta )
+                    
+                    # Tool call chunks
+                    if delta.get("tool_calls"):
+                        tool_calls_delta = delta["tool_calls"]
+                        for tc_delta in tool_calls_delta:
+                            index = tc_delta.get("index")
+                            
+                            if index not in tool_calls_by_index:
+                                tool_calls_by_index[index] = { "id": tc_delta.get("id"),
+                                                               "type": tc_delta.get("type"),
+                                                               "function": {"name": "", "arguments": ""} }
+                            
+                            accumulated_tool_call = tool_calls_by_index[index]
+                            
+                            # Merge id and type if present
+                            if tc_delta.get("id"): accumulated_tool_call["id"] = tc_delta["id"]
+                            if tc_delta.get("type"): accumulated_tool_call["type"] = tc_delta["type"]
+                            
+                            # Merge function fields
+                            if "function" in tc_delta:
+                                func = tc_delta["function"]
+                                if func.get("name"): accumulated_tool_call["function"]["name"] += func["name"]
+                                if func.get("arguments"): accumulated_tool_call["function"]["arguments"] += func["arguments"]
 
-                    chunk_callback("tool_call", None)
+                        chunk_callback("tool_call", None)
+
+        except KeyboardInterrupt:
+            try: response.close()
+            except Exception: pass
+            raise InterruptedGeneration(content=accumulated_content, reasoning_content=accumulated_reasoning,
+                                        tool_calls=list(tool_calls_by_index.values())) from None
 
         RNS.log("Inference request succeeded", RNS.LOG_DEBUG)
 

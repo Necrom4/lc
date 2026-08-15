@@ -681,7 +681,7 @@ class Session:
                         if self.config.display.get("token_stats", True) and self.total_tokens: print(f"\n\n{TTYRenderer._token_stats_line(self)}")
                         else: print(f"\n")
                 
-            except KeyboardInterrupt: print("\nUse 'exit' to quit.")
+            except KeyboardInterrupt: pass
             except EOFError:
                 print()
                 break
