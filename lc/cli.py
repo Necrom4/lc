@@ -176,7 +176,7 @@ def follow_session(config: Config, session_ref: str, verbose: bool = True) -> in
                     if not header_printed:
                         session_name = data.get("name")
                         session_id = data.get("session_id", "unknown")
-                        display_title = session_name or session_id[:8] + "..."
+                        display_title = session_name or session_id + "…"
                         
                         print(f"# Session: {display_title}")
                         print()
@@ -387,7 +387,7 @@ def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> i
     # Header
     session_name = data.get("name")
     session_id = data.get("session_id", "unknown")
-    display_title = session_name or session_id[:8] + "..."
+    display_title = session_name or session_id
     
     add(f"# Session: {display_title}")
     add()
@@ -465,24 +465,24 @@ def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> i
         add()
     
     # Configuration snapshot
-    config_snapshot = data.get("config_snapshot", {})
-    if config_snapshot and verbose:
-        add("## Configuration Snapshot")
-        add()
-        add("```json")
-        add(json.dumps(config_snapshot, indent=2))
-        add("```")
-        add()
-    elif not config_snapshot:
-        add("## Configuration Snapshot")
-        add()
-        add("*Not captured in this session*")
-        add()
+    # config_snapshot = data.get("config_snapshot", {})
+    # if config_snapshot and verbose:
+    #     add("## Configuration Snapshot")
+    #     add()
+    #     add("```json")
+    #     add(json.dumps(config_snapshot, indent=2))
+    #     add("```")
+    #     add()
+    # elif not config_snapshot:
+    #     add("## Configuration Snapshot")
+    #     add()
+    #     add("*Not captured in this session*")
+    #     add()
     
     # Context analysis for per-message token lookup
     context_analysis = data.get("context_analysis", [])
     message_token_map = {}
-    for turn in context_analysis:
+    for turn in context_analysis.get("turns", []):
         for mt in turn.get("message_tokens", []):
             idx = mt.get("index")
             if idx is not None and idx not in message_token_map:
@@ -547,8 +547,8 @@ def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> i
             else:
                 text = content or ""
                 # Truncate long content in TTY mode
-                if not is_pipe and not verbose and len(text) > 500:
-                    text = text[:497] + "..."
+                if not is_pipe and not verbose and len(text) > 3000:
+                    text = text[:3000].rstrip() + " […]"
                 add(f"### Message {msg_num}: User{token_str}")
                 add()
                 for line in text.splitlines(): add(f"> {line}")
@@ -577,7 +577,7 @@ def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> i
                             for key, val in tc_args.items():
                                 val_str = str(val)
                                 if not is_pipe and len(val_str) > 200:
-                                    val_str = val_str[:197] + "..."
+                                    val_str = val_str[:200].rstrip() + " […]"
                                 add(f"- `{key}`: `{val_str}`")
                         
                         else: add(f"- Arguments: `{tc_args}`")
@@ -586,8 +586,8 @@ def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> i
             else:
                 text = content or ""
                 # Truncate long content in TTY mode
-                if not is_pipe and not verbose and len(text) > 800:
-                    text = text[:797] + "..."
+                if not is_pipe and not verbose and len(text) > 3000:
+                    text = text[:3000].rstrip() + " […]"
 
                 add(f"### Message {msg_num}: Assistant{token_str}")
                 add()
@@ -606,7 +606,7 @@ def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> i
             text = content or ""
             # Truncate long content in TTY mode
             if not is_pipe and not verbose and len(text) > 600:
-                text = text[:597] + "..."
+                text = text[:600].rstrip() + " […]"
 
             add(f"### Message {msg_num}: Tool Result{token_str}")
             add()
@@ -689,7 +689,7 @@ def read_stdin(config: Config) -> Optional[tuple[str, bool]]:
         result += "Hex dump of first " + str(len(display_data)) + " bytes:\n"
         result += '\n'.join(hex_lines)
         
-        if truncated: result += f"\n\n... [{len(data) - max_bytes} more bytes]"
+        if truncated: result += f"\n\n[{len(data) - max_bytes} more bytes]"
         return (result, True)
 
     else:
@@ -707,7 +707,7 @@ def read_stdin(config: Config) -> Optional[tuple[str, bool]]:
                 truncated_text = truncated_text[:last_newline]
             
             remaining = len(data) - len(truncated_text.encode('utf-8'))
-            text = truncated_text + f"\n\n[... {remaining} more bytes truncated]"
+            text = truncated_text + f"\n\n[{remaining} more bytes truncated]"
         
         return (text, False)
 
