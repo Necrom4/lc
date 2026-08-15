@@ -37,7 +37,8 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("-P", "--planes", action="store_true", help="List available control planes and exit")
     parser.add_argument("-p", "--plane", type=str, metavar="PLANE", help="Desired control plane for service mode")
     parser.add_argument("-d", "--detach", action="store_true", help="Detach and background in service mode")
-    parser.add_argument("--speak", nargs="?", const="-", metavar="PATH", help="Synthesize speech from text file or stdin")
+    parser.add_argument("-V", "--speak", nargs="?", const="-", metavar="PATH", help="Synthesize speech from file or stdin")
+    parser.add_argument("-D", "--render", nargs="?", const="-", metavar="PATH", help="Render markdown from file or stdin")
     parser.add_argument("--docs", action="store_true", help="Display essential documentation for lc")
     parser.add_argument("--readme", action="store_true", help="Display the readme")
     parser.add_argument("--guide", action="store_true", help="Display the guide")
@@ -771,15 +772,17 @@ def main() -> int:
             args.examples = True
 
         if args.readme or args.guide or args.changelog:
+            def passthrough(text): return text
             from .rendering.markdown import MarkdownFormatter
             md_formatter = MarkdownFormatter()
+            fmt = md_formatter.format_block if sys.stdout.isatty() else passthrough
 
         if args.readme:
-            with open(data_path("README.md"), "rb") as fh: print(md_formatter.format_block(fh.read().decode("utf-8")).rstrip().lstrip())
+            with open(data_path("README.md"), "rb") as fh: print(fmt(fh.read().decode("utf-8")).rstrip().lstrip())
         if args.guide:
-            with open(data_path("GUIDE.md"), "rb") as fh: print(md_formatter.format_block(fh.read().decode("utf-8")).rstrip().lstrip())
+            with open(data_path("GUIDE.md"), "rb") as fh: print(fmt(fh.read().decode("utf-8")).rstrip().lstrip())
         if args.changelog:
-            with open(data_path("CHRONICLES.md"), "rb") as fh: print(md_formatter.format_block(fh.read().decode("utf-8")).rstrip().lstrip())
+            with open(data_path("CHRONICLES.md"), "rb") as fh: print(fmt(fh.read().decode("utf-8")).rstrip().lstrip())
         
         if args.examples:
             examples_path = data_path("examples")
@@ -789,6 +792,38 @@ def main() -> int:
 
     except Exception as e:
         print("Error while loading documentation")
+        RNS.trace_exception(e)
+        return 255
+
+    try:
+        if args.render:
+            if args.render == "-":
+                if sys.stdin.isatty():
+                    print("Error: No input provided for markdown rendering", file=sys.stderr)
+                    return 1
+                text = sys.stdin.read()
+            else:
+                path = Path(args.render).expanduser().resolve()
+                if not path.exists():
+                    print(f"Error: File not found: {args.render}", file=sys.stderr)
+                    return 1
+                
+                try: text = path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    print(f"Error: File does not appear to be valid text: {args.render}", file=sys.stderr)
+                    return 1
+            
+            text = text.strip()
+            if not text:
+                if sys.stdout.isatty(): print("No text to render.", file=sys.stderr)
+                return 1
+
+            from .rendering.markdown import MarkdownFormatter
+            print(MarkdownFormatter().format_block(text).rstrip().lstrip())
+            return 0
+
+    except Exception as e:
+        print(f"Error while rendering markdown file: {e}")
         RNS.trace_exception(e)
         return 255
     
