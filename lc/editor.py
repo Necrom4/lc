@@ -60,8 +60,9 @@ class InlineEditor:
 
     HISTORY_LIMIT = 1000
 
-    def __init__(self, history_file: Optional[Path] = None, transcription_config: Optional[Any] = None, transcribe_callback: Optional[Callable[[str], Dict[str, Any]]] = None):
+    def __init__(self, history_file: Optional[Path] = None, transcription_config: Optional[Any] = None, transcribe_callback: Optional[Callable[[str], Dict[str, Any]]] = None, window_margin: int = 2):
         self.history_file = history_file
+        self.window_margin = max(0, int(window_margin))
         self.history: list[str] = []
         self.history_index: int = 0
         self._saved_buffer: Optional[list[str]] = None
@@ -81,6 +82,10 @@ class InlineEditor:
         self._init_termios: Optional[list] = None
         self._term_width: int = 80
         self._term_height: int = 24
+
+        self._win_height: int = 1
+        self._view_offset: int = 0
+        self._last_render_row: int = 0
 
         # Kill ring for cut/copy operations
         self._kill_ring: list[str] = []
@@ -118,6 +123,7 @@ class InlineEditor:
         self._visual_col = self._prompt_width
         self.history_index = len(self.history)
         self._saved_buffer = None
+        self._view_offset = 0
 
         self._enable_raw_mode()
         try:
@@ -157,19 +163,35 @@ class InlineEditor:
                 if key.type == KeyType.SUBMIT:
                     result = "\n".join(self.buffer)
                     self._add_to_history(result)
-                    # Move cursor to end of displayed input before returning control
-                    # First ensure wrapped view is current
+                    self._update_terminal_size()
                     self._wrapped_view = self._compute_wrapped_view()
                     last_row = len(self.buffer) - 1
                     last_col = len(self.buffer[last_row])
                     end_vis_row, end_vis_col = self._logical_to_visual(last_row, last_col)
-                    # Calculate movement from current cursor position to end
-                    current_vis_row = getattr(self, '_last_render_row', 0)
-                    row_delta = end_vis_row - current_vis_row
-                    if row_delta > 0:   sys.stdout.write(f"\x1b[{row_delta}B")  # Move down
-                    elif row_delta < 0: sys.stdout.write(f"\x1b[{-row_delta}A") # Move up
-                    sys.stdout.write(f"\r\x1b[{end_vis_col}C")
-                    sys.stdout.write("\n")
+
+                    if len(self._wrapped_view) > self._win_height or self._view_offset > 0:
+                        # The full input is not currently visible on screen.
+                        # Clear the provisional window and persist the complete
+                        # editor content into the terminal's own scrollback
+                        # history, letting it flow past the bottom of the
+                        # terminal as a final render.
+                        win_row = getattr(self, '_last_render_row', 0)
+                        if win_row > 0: sys.stdout.write(f"\x1b[{win_row}A")
+                        sys.stdout.write("\r")
+                        sys.stdout.write("\x1b[J")
+                        self._persist_full_view()
+
+                    else:
+                        # The full input is already rendered on screen; move
+                        # the cursor to the end of the displayed input before
+                        # returning control.
+                        current_vis_row = getattr(self, '_last_render_row', 0)
+                        row_delta = end_vis_row - current_vis_row
+                        if row_delta > 0:   sys.stdout.write(f"\x1b[{row_delta}B")  # Move down
+                        elif row_delta < 0: sys.stdout.write(f"\x1b[{-row_delta}A") # Move up
+                        sys.stdout.write(f"\r\x1b[{end_vis_col}C")
+                        sys.stdout.write("\n")
+
                     sys.stdout.flush()
                     return result
 
@@ -209,6 +231,26 @@ class InlineEditor:
         
         # Keep defaults as fallback
         except Exception: pass
+
+        self._update_window_height()
+
+    def _update_window_height(self) -> None:
+        self._win_height = max(1, self._term_height - self.window_margin)
+
+    def _update_view_offset(self, vis_row: int) -> None:
+        total = len(self._wrapped_view)
+        win = self._win_height
+
+        if total <= win:
+            self._view_offset = 0
+            return
+
+        if vis_row < self._view_offset:          self._view_offset = vis_row
+        elif vis_row >= self._view_offset + win: self._view_offset = vis_row - win + 1
+
+        max_offset = total - win
+        if self._view_offset > max_offset: self._view_offset = max_offset
+        if self._view_offset < 0:          self._view_offset = 0
 
     def _wrap_line_at_words(self, line: str, avail_width: int) -> list[tuple[int, str]]:
         # Word-wrap a line at available width.
@@ -456,48 +498,71 @@ class InlineEditor:
         self._update_terminal_size()
         self._wrapped_view = self._compute_wrapped_view()
 
-        # Move cursor to first line (where we left it after last render)
+        # Determine the cursor's visual position and scroll the window to keep it visible
+        vis_row, vis_col = self._logical_to_visual(self.cursor_row, self.cursor_col)
+        self._update_view_offset(vis_row)
+
+        # Move cursor to the window's first line (where we left it after the
+        # last render). Movement is relative to the window.
         last_row = getattr(self, '_last_render_row', 0)
         if last_row > 0: sys.stdout.write(f"\x1b[{last_row}A")
 
         # Move to start of line
         sys.stdout.write("\r")
 
-        # Track which logical rows we've seen to identify first segment of each
-        seen_logical_rows = set()
+        # Render only the visible window of the wrapped view. While the
+        # content fits within the available terminal height, the window is
+        # the full view. Once the content would exceed the available height,
+        # the window shows a slice around the cursor.
+        window_top    = self._view_offset
+        window_bottom = min(len(self._wrapped_view), window_top + self._win_height)
 
-        # Draw each visual line from wrapped view
-        for i, (log_row, start_col, text) in enumerate(self._wrapped_view):
-            if i > 0: sys.stdout.write("\r\n")
+        for i in range(window_top, window_bottom):
+            log_row, start_col, text = self._wrapped_view[i]
+            if i > window_top: sys.stdout.write("\r\n")
 
             # Clear to end of line before drawing
             sys.stdout.write("\x1b[K")
 
-            # Only show prompt on the first visual segment of logical line 0
-            is_first_segment_of_line = log_row not in seen_logical_rows
-            seen_logical_rows.add(log_row)
+            # Only show the prompt on the very first visual segment of logical
+            # line 0 (detected by start_col == 0, which also holds when the
+            # window is scrolled into the middle of a wrapped line)
+            if log_row == 0 and start_col == 0: sys.stdout.write(self.prompt)
+            else:                               sys.stdout.write(" " * self._prompt_width)
 
-            if log_row == 0 and is_first_segment_of_line: sys.stdout.write(self.prompt)
-            else:                                         sys.stdout.write(" " * self._prompt_width)
-            
             sys.stdout.write(text)
 
-        # Clear any remaining lines from previous render
+        # Clear any remaining lines from previous renders
         sys.stdout.write("\x1b[J")
 
-        # Calculate visual position of cursor
-        vis_row, vis_col = self._logical_to_visual(self.cursor_row, self.cursor_col)
-
-        # Position cursor: move up from last line to target row
-        lines_up = len(self._wrapped_view) - vis_row - 1
+        # Position the cursor within the window: Move up from the
+        # bottom of the drawn window to the cursor's row.
+        window_cursor_row = vis_row - self._view_offset
+        lines_up = (window_bottom - window_top) - window_cursor_row - 1
         if lines_up > 0: sys.stdout.write(f"\x1b[{lines_up}A")
 
         # Move to correct column
         sys.stdout.write(f"\r\x1b[{vis_col}C")
         sys.stdout.flush()
 
-        # Remember where we left the cursor for next render
-        self._last_render_row = vis_row
+        # Remember where we left the cursor, relative to the window
+        # top, for the next render
+        self._last_render_row = window_cursor_row
+
+    def _persist_full_view(self) -> None:
+        view = self._wrapped_view
+
+        for i, (log_row, start_col, text) in enumerate(view):
+            if i > 0: sys.stdout.write("\r\n")
+
+            # Only show the prompt on the very first visual segment of the
+            # first logical line
+            if log_row == 0 and start_col == 0: sys.stdout.write(self.prompt)
+            else:                               sys.stdout.write(" " * self._prompt_width)
+
+            sys.stdout.write(text)
+
+        sys.stdout.write("\n")
 
     #######################
     # STT / Recording     #
