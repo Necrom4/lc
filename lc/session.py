@@ -280,7 +280,7 @@ class Session:
                 RNS.log(f"An error occurred while resolving variables from {resolver_class}. This resolver was skipped.", RNS.LOG_ERROR)
                 RNS.trace_exception(e)
 
-        sysprompt_key = self.config.model["sysprompt"].replace(".jinja", "")
+        sysprompt_key = self.get_model_config()["sysprompt"].replace(".jinja", "")
         if not sysprompt_key in resolved_context["templates"]: raise KeyError("System prompt template \"{sysprompt}.jinja\" not resolvable")
         else:
             system_template    = self.jinja.from_string(resolved_context["templates"][sysprompt_key])
@@ -651,7 +651,7 @@ class Session:
         
         while True:
             try:
-                if self.control_plane.transcription_enabled: transcription_config = self.config.model
+                if self.control_plane.transcription_enabled: transcription_config = self.get_model_config()
                 else:                                        transcription_config = None
 
                 if transcription_config:

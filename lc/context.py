@@ -376,8 +376,8 @@ class ContextShiftManager:
         self.cumulative_removed_turns = 0
 
     def _get_config(self) -> tuple[int, float]:
-        context_limit = self.session.config.model.get("context_limit", 128000)
-        shift_factor = self.session.config.model.get("context_shift_factor", 0.35)
+        context_limit = self.session.get_model_config().get("context_limit", 128000)
+        shift_factor  = self.session.get_model_config().get("context_shift_factor", 0.35)
         return context_limit, shift_factor
 
     def should_shift(self, estimated_tokens: int) -> bool:
