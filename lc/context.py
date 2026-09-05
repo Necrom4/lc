@@ -200,8 +200,11 @@ class ContextAnalyzer:
     def estimate_current_tokens(self, conversation: List[Dict[str, Any]]) -> int:
         """Estimate total tokens for current conversation state.
 
-        Uses actual tracked data where available, falls back to heuristic for
-        messages added since last API call.
+        Anchors on the session's current in-context token baseline
+        (session.input_tokens), which is kept fresh by both turn records
+        and context shifts, and adds heuristic estimates for messages added
+        since the last recorded turn. For legacy sessions without a token
+        baseline, the conversation is measured directly.
 
         Args:
             conversation: Current conversation list
@@ -216,19 +219,29 @@ class ContextAnalyzer:
             RNS.log(f"ContextAnalyzer estimated total (no history): {total} tokens for {len(conversation)} messages", RNS.LOG_EXTREME)
             return total
 
-        # Start with last known prompt token count
-        last_breakdown = self.turn_breakdowns[-1]
-        total = last_breakdown.prompt_tokens
+        # Anchor on the session's current in-context size. Session.input_tokens
+        # is refreshed after every recorded model call (record_turn_usage) and
+        # after every context shift (perform_shift), so it always reflects the
+        # actual current context.
+        if self.session.input_tokens:
+            total = self.session.input_tokens
 
-        # Add any new messages since last turn
-        new_count = len(conversation) - self._last_conversation_length
-        if new_count > 0:
-            new_messages = conversation[-new_count:]
-            estimated_new = sum(self._estimate_message_tokens(msg) for msg in new_messages)
-            total += estimated_new
-            RNS.log(f"ContextAnalyzer estimated total: {last_breakdown.prompt_tokens} (known) + {estimated_new} ({new_count} new) = {total} tokens", RNS.LOG_EXTREME)
-        
-        else: RNS.log(f"ContextAnalyzer estimated total: {total} tokens (no new messages)", RNS.LOG_EXTREME)
+            # Add any new messages since last turn
+            new_count = len(conversation) - self._last_conversation_length
+            if new_count > 0:
+                new_messages = conversation[-new_count:]
+                estimated_new = sum(self._estimate_message_tokens(msg) for msg in new_messages)
+                total += estimated_new
+                RNS.log(f"ContextAnalyzer estimated total: {total - estimated_new} (known) + {estimated_new} ({new_count} new) = {total} tokens", RNS.LOG_EXTREME)
+            
+            else: RNS.log(f"ContextAnalyzer estimated total: {total} tokens (no new messages)", RNS.LOG_EXTREME)
+
+        else:
+            # Legacy sessions that predate token stats have no input_tokens
+            # baseline; measure the conversation directly instead of relying
+            # on a possibly stale breakdown anchor.
+            total = self.recalculate_from_messages(conversation)
+            RNS.log(f"ContextAnalyzer estimated total (legacy baseline): {total} tokens for {len(conversation)} messages", RNS.LOG_EXTREME)
 
         return total
 
@@ -275,6 +288,11 @@ class ContextAnalyzer:
         so every retained message beyond the removed range moves down by
         removed_count in the conversation, and up by one for the inserted
         notification message at ``removed_start``.
+
+        Note: tracking lengths (``_last_conversation_length`` /
+        ``_last_prompt_tokens``) are NOT adjusted here; they are rebased
+        against the post-shift conversation by the caller (perform_shift),
+        since only it knows the recalculated baseline.
         """
         RNS.log(f"Rebuilding analyzer stats indices after context shift from {removed_start} to {removed_end}...", RNS.LOG_DEBUG)
         removed_count = removed_end - removed_start
@@ -301,8 +319,6 @@ class ContextAnalyzer:
                 else: new_message_tokens.append(mt)
             
             breakdown.message_tokens = new_message_tokens
-
-        self._last_conversation_length -= removed_count
 
     def to_dict(self) -> Dict[str, Any]:
         return { "last_conversation_length": self._last_conversation_length,
@@ -354,7 +370,20 @@ class ContextAnalyzer:
                 # snapshot's last message carries an entry, so this equals the
                 # snapshot length.
                 last_conversation_length = max((mt.index for mt in last.message_tokens), default=-1) + 1
-            analyzer._last_conversation_length = last_conversation_length
+
+            if last_conversation_length < 0 or last_conversation_length > len(analyzer.session.conversation):
+                analyzer._last_conversation_length = len(analyzer.session.conversation)
+            else:
+                analyzer._last_conversation_length = last_conversation_length
+
+            # Legacy sessions that predate token stats (no input_tokens
+            # baseline) are repaired by measuring the restored conversation
+            # directly, rebasing the length tracker on the full conversation
+            # so nothing is counted twice.
+            if not getattr(analyzer.session, "input_tokens", 0):
+                analyzer.session.input_tokens = analyzer.recalculate_from_messages(analyzer.session.conversation)
+                analyzer._last_conversation_length = len(analyzer.session.conversation)
+
             RNS.log(f"ContextAnalyzer restored from dict: {len(analyzer.turn_breakdowns)} turns, "
                     f"last_prompt={analyzer._last_prompt_tokens}, "
                     f"last_conversation_length={analyzer._last_conversation_length}", RNS.LOG_DEBUG)
@@ -528,12 +557,13 @@ class ContextShiftManager:
         start_idx, end_idx, removed_tokens, removed_turns = self._find_shift_point(target_remove)
         if end_idx == 0: return False, "Cannot shift: unable to find valid shift point"
 
-        pre_shift_count = len(self.session.conversation)
-        removed_messages = pre_shift_count - (2+len(self.session.conversation[end_idx:]))
+        # Number of removed messages is the index-space span of the removal
+        # range directly.
+        removed_messages = end_idx - start_idx
         RNS.log(f"Removing {removed_messages} from session...", RNS.LOG_DEBUG)
         if removed_messages <= 0: return False, "Cannot shift: no messages to remove"
 
-        # Update cumulative stats BEFORE creating notification
+        # Update cumulative stats before creating notification
         self.cumulative_removed_messages += removed_messages
         self.cumulative_removed_tokens += removed_tokens
         self.cumulative_removed_turns += removed_turns
@@ -550,7 +580,6 @@ class ContextShiftManager:
         new_conversation.extend(self.session.conversation[end_idx:])
 
         # Update conversation
-        removed_count = len(self.session.conversation) - len(new_conversation) + 2  # +2 for kept messages
         self.session.conversation = new_conversation
 
         # Rebuild analyzer indices
@@ -559,6 +588,10 @@ class ContextShiftManager:
         # Recalculate token estimate
         new_estimate = analyzer.recalculate_from_messages(self.session.conversation)
         self.session.input_tokens = new_estimate
+
+        # Rebase the analyzer's tracking state on the post-shift conversation.
+        analyzer._last_conversation_length = len(self.session.conversation)
+        analyzer._last_prompt_tokens      = self.session.input_tokens
 
         # Rebuild loaded_skills to match what's still in context
         self.session.rebuild_loaded_skills()
