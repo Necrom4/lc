@@ -59,6 +59,12 @@ class FakeSession:
         self.context_shift_manager = None
         self.loaded_skills = []
 
+    def get_model_config(self, name=None):
+        return self.config.model
+
+    def _context_limit(self):
+        return self.config.model.get("context_limit", 128000)
+
     def rebuild_loaded_skills(self):
         pass
 
@@ -72,6 +78,9 @@ def record(analyzer, usage, snapshot):
     """Record a turn and bump the session turn counter like Session.execute does."""
     analyzer.session.conversation = list(snapshot)
     bd = analyzer.record_turn(usage, snapshot)
+    # Mirror Session.record_turn_usage: the current in-context baseline is
+    # refreshed from the recorded prompt on every turn.
+    analyzer.session.input_tokens = usage.get("prompt_tokens", 0)
     analyzer.session.turn_count += 1
     return bd
 
@@ -372,6 +381,74 @@ def test_no_churn_after_shift_when_turn_records():
     assert not manager.should_shift(estimate)
 
 
+def test_no_reshift_after_shift_without_record():
+    """Regression: after a shift, an estimate made before any new turn record
+    (interjection, interrupt, resume) must anchor on the recalculated
+    in-context size, not the stale pre-shift recorded prompt. Previously this
+    caused the shift manager to re-engage on every subsequent message,
+    eradicating the remaining context."""
+    session, analyzer, manager = _build_shift_scenario(limit=350)
+    session.conversation.append(U4)
+    shifted, _ = manager.perform_shift()
+    assert shifted
+
+    # No record_turn happens between the shift and the next message
+    # (simulates an aborted/interjected turn after the shift).
+    session.conversation.append({"role": "user", "content": "user-six-msg"})
+
+    estimate = analyzer.estimate_current_tokens(session.conversation)
+    # Anchored on the post-shift recalculated baseline plus only the new
+    # message - not the stale pre-shift recorded prompt (340).
+    assert estimate == session.input_tokens + analyzer._estimate_message_tokens(session.conversation[-1])
+    assert estimate < 350
+    assert not manager.should_shift(estimate)
+
+
+def test_estimate_anchors_on_input_tokens_after_shift():
+    """The pre-fix anchor (last recorded breakdown prompt_tokens) was stale
+    after a shift; the current baseline must come from session.input_tokens,
+    which is refreshed by both turn records and context shifts."""
+    session, analyzer, manager = _build_shift_scenario(limit=350)
+    session.conversation.append(U4)
+    manager.perform_shift()
+
+    pre_shift_anchor = 340  # last recorded prompt before the shift
+    assert analyzer.turn_breakdowns[-1].prompt_tokens == pre_shift_anchor
+    # Although the breakdown still carries the pre-shift value, the session
+    # baseline has been recalculated to the reduced context.
+    assert session.input_tokens < pre_shift_anchor
+
+    # No record after shift; the estimate must NOT fall back onto the stale
+    # breakdown anchor.
+    session.conversation.append({"role": "user", "content": "user-six-msg"})
+    estimate = analyzer.estimate_current_tokens(session.conversation)
+    assert estimate < pre_shift_anchor
+    assert not manager.should_shift(estimate)
+
+
+def test_from_dict_clamps_desynced_length():
+    """Sessions corrupted by the pre-fix length desynchronization (negative
+    persisted last_conversation_length) must be repaired on load instead of
+    ghost-counting messages in every estimate."""
+    session, analyzer, _ = _build_shift_scenario(limit=100000)
+    session.conversation = list(FULL_CONV)
+    data = analyzer.to_dict()
+
+    # Simulate the pre-fix corruption: negative persisted length.
+    data["last_conversation_length"] = -52
+    restored_session = FakeSession(session_id="resumed-corrupt", limit=100000)
+    restored_session.conversation = list(FULL_CONV)
+    restored = ContextAnalyzer.from_dict(restored_session, data)
+    assert restored._last_conversation_length == len(FULL_CONV)  # repaired
+    assert restored_session.input_tokens == restored.recalculate_from_messages(restored_session.conversation)
+
+    restored_session.conversation.append(U4)
+    estimate = restored.estimate_current_tokens(restored_session.conversation)
+    # Baseline + only the genuinely new message - no ghost-counting.
+    assert estimate == restored_session.input_tokens + restored._estimate_message_tokens(U4)
+    assert estimate < 100000
+
+
 def test_shift_under_limit_is_noop():
     session, analyzer, manager = _build_shift_scenario(limit=100000)
     session.conversation.append(U4)
@@ -400,10 +477,11 @@ def test_should_shift_boundaries():
 
 def test_from_dict_restores_last_conversation_length():
     """_last_conversation_length is persisted, so a resumed session does not
-    treat the whole conversation as "new": the first pre-turn estimate is
-    exact anchor + heuristics for only the unrecorded tail (final reply +
-    new user message), and the first record's delta is attributed only to
-    genuinely new messages."""
+    treat the whole conversation as "new". Sessions without a token-stats
+    baseline (input_tokens == 0) are repaired on load by measuring the
+    restored conversation directly and rebasing the length tracker on it,
+    so the first pre-turn estimate anchors on the true in-context size and
+    only genuinely new messages are added."""
     session, analyzer, _ = _build_shift_scenario(limit=100000)
     session.conversation = list(FULL_CONV)
 
@@ -416,34 +494,40 @@ def test_from_dict_restores_last_conversation_length():
     restored = ContextAnalyzer.from_dict(restored_session, data)
 
     assert restored._last_prompt_tokens == 340
-    assert restored._last_conversation_length == 6
+    assert restored._last_conversation_length == len(FULL_CONV)  # rebased on restore
+    # Repaired baseline: direct measurement of the restored conversation
+    # (S=40 + U1=60 + A1=46 + U2=43 + A2=72 + U3=77 + heur(A3)=6)
+    assert restored_session.input_tokens == 344
 
     # Resume: user appends U4, shift check runs BEFORE any new record.
     restored_session.conversation.append(U4)
     estimate = restored.estimate_current_tokens(restored_session.conversation)
 
-    # True context = 340 (recorded prompt) + A3 + U4 (only these are new)
-    true_context = 340 + restored._estimate_message_tokens(A3) + restored._estimate_message_tokens(U4)
-    assert true_context == 351
-    assert estimate == true_context  # no double-count of the full history
+    # True context = repaired baseline (344) + only U4 is new
+    true_context = restored_session.input_tokens + restored._estimate_message_tokens(U4)
+    assert true_context == 349
+    assert estimate == true_context  # no double-count/ghost of the full history
 
     # First post-resume record: the recorded snapshot is the model-call
-    # state (the reply is appended to the conversation only afterwards), so
-    # delta is attributed only to [A3@6, U4@7].
+    # state (the reply is appended to the conversation only afterwards).
+    # A3 was rebased into the baseline, so the delta is attributed only to
+    # genuinely new U4: delta = 380 - 340 = 40 over U4 (13 chars).
     snapshot = list(restored_session.conversation)  # excludes the reply
     bd = restored.record_turn({"prompt_tokens": 380, "completion_tokens": 25, "total_tokens": 405}, snapshot)
     by_index = first_by_index(bd)
-    # new_count = 2; delta = 40 over A3 (15 chars) + U4 (13 chars) = 28
-    assert by_index[6] == 21  # int(40 * 15/28)
-    assert by_index[7] == 18  # int(40 * 13/28)
+    assert by_index[7] == 40  # only U4 is new
+    # Completion tokens still attach to the last assistant in the snapshot
+    # (A3@6), per the documented completion-shadowing semantics.
+    assert by_index[6] == 25
     # System prompt and other old messages received no share of this delta
     assert 0 not in by_index
 
 
 def test_from_dict_legacy_list_format_derives_length():
     """Legacy sessions (list-format context_analysis) restore
-    _last_conversation_length from the highest tracked message index, which
-    equals the snapshot length in normal flows."""
+    _last_conversation_length from the highest tracked message index, and
+    receive a repaired measurement baseline like any pre-token-stats
+    session."""
     session, analyzer, _ = _build_shift_scenario(limit=100000)
     session.conversation = list(FULL_CONV)
 
@@ -455,11 +539,12 @@ def test_from_dict_legacy_list_format_derives_length():
     restored = ContextAnalyzer.from_dict(restored_session, legacy)
 
     assert restored._last_prompt_tokens == 340
-    assert restored._last_conversation_length == 6  # derived from max index + 1
+    assert restored._last_conversation_length == len(FULL_CONV)  # rebased on restore
+    assert restored_session.input_tokens == 344  # repaired baseline
 
     restored_session.conversation.append(U4)
     estimate = restored.estimate_current_tokens(restored_session.conversation)
-    assert estimate == 340 + restored._estimate_message_tokens(A3) + restored._estimate_message_tokens(U4)
+    assert estimate == restored_session.input_tokens + restored._estimate_message_tokens(U4)
 
 
 if __name__ == "__main__":
