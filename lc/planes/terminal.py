@@ -11,8 +11,8 @@ import queue
 import tempfile
 import threading
 import subprocess
-from typing import Optional
 
+from typing import Optional, Dict, Any, List
 from lc.rendering.markdown import MarkdownFormatter, StreamingMarkdownRenderer
 from lc.rendering.speech import StreamingSpeechPreprocessor, ABBREVS
 from lc.rendering.util import GATE_DESCRIPTIONS
@@ -198,6 +198,98 @@ class TTYRenderer:
                     print("Synthesizing speech\n")
 
                 else: print("Nothing to speak\n")
+
+        elif command.lower().startswith("drop"):
+            self.handle_drop(command)
+
+    DROP_PREVIEW_BYTES = 64
+
+    def handle_drop(self, command: str) -> None:
+        if not self.can_prompt:
+            print("Drop requires an interactive terminal for confirmation\n")
+            return
+
+        m = re.fullmatch(r"drop(?:\s+(\d+))?", command.strip().lower())
+        if not m:
+            print(f"Invalid drop command \"{command}\". Usage: /drop [N]\n")
+            return
+
+        n = int(m.group(1)) if m.group(1) else 1
+
+        try: candidates = self.session.drop_messages(n, dry_run=True)
+        except ValueError as e:
+            print(f"{e}\n")
+            return
+
+        if not candidates:
+            print("No messages to drop\n")
+            return
+
+        print(f"⚠ Drop {len(candidates)} message{'s' if len(candidates) != 1 else ''}?")
+        for msg in candidates: print(f"  {self._drop_preview_line(msg)}")
+
+        expanded = len(candidates) - n
+        if expanded > 0:
+            note = f"includes {expanded} coupled tool message{'s' if expanded != 1 else ''} to keep the conversation valid"
+            print(f"  {self.DIM}└─ {note}{self.RESET}")
+
+        try:
+            response = input(f"Drop {len(candidates)} message{'s' if len(candidates) != 1 else ''}? [y/N] ").strip().lower()
+            if response not in ('y', 'yes'):
+                print("Aborted\n")
+                return
+
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+
+        dropped = self.session.drop_messages(n)
+        total_size = sum(len(str(m.get("content", "")).encode("utf-8")) for m in dropped)
+        print(f"✓ Dropped {len(dropped)} message{'s' if len(dropped) != 1 else ''} ({self._format_bytes(total_size)})\n")
+
+    def _drop_preview_line(self, msg: Dict[str, Any]) -> str:
+        role = msg.get("role", "unknown")
+        content = msg.get("content", "")
+        tool_calls = msg.get("tool_calls") or []
+
+        tag = {"user": "You", "assistant": "lc", "tool": "Tool", "system": "System"}.get(role, role)
+        size = len(str(content).encode("utf-8")) if content else 0
+        size_str = self._format_bytes(size)
+
+        if role == "assistant" and tool_calls:
+            names = [tc.get("function", {}).get("name", "unknown") for tc in tool_calls]
+            desc = f"tool call: {', '.join(names)}"
+            if content: desc += f" — {self._preview_text(content)}"
+
+        elif role == "tool":
+            desc = f"\"{self._preview_text(content)}\""
+            name = msg.get("name")
+            if name: desc = f"{name}: {desc}"
+
+        else: desc = f"\"{self._preview_text(content)}\"" if content else "(no content)"
+
+        return f"{self.DIM}[{tag}]{self.RESET} {size_str} {desc}"
+
+    def _preview_text(self, content: Any, limit: int = DROP_PREVIEW_BYTES) -> str:
+        if isinstance(content, list):
+            parts = []
+            for item in content:
+                if isinstance(item, dict):
+                    if item.get("type") == "text": parts.append(str(item.get("text", "")))
+                    else: parts.append(f"[{item.get('type')}]")
+            text = " ".join(parts)
+        else: text = str(content)
+
+        text = " ".join(text.split())
+        encoded = text.encode("utf-8")
+        if len(encoded) > limit: return encoded[:limit].decode("utf-8", "replace") + "…"
+        return text
+
+    @staticmethod
+    def _format_bytes(size: int) -> str:
+        if size >= 1_000_000: return f"{size/1_000_000:.1f} MB"
+        if size >= 1_000:     return f"{round(size/1_000)} KB"
+        return f"{size} B"
 
     ##############################
     # Event receivers from agent #

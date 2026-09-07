@@ -320,6 +320,19 @@ class ContextAnalyzer:
             
             breakdown.message_tokens = new_message_tokens
 
+    def rebuild_indices_after_drop(self, removed_start: int) -> None:
+        # Update indices in turn_breakdowns after dropping a message suffix.
+        #
+        # Dropped messages are always removed from the end of the conversation,
+        # so the indices of retained messages are unaffected; only tracked
+        # entries at or beyond the removal point are discarded. The tracking
+        # lengths (_last_conversation_length / _last_prompt_tokens) are
+        # rebased by the caller together with the recalculated token baseline.
+
+        RNS.log(f"Rebuilding analyzer stats indices after dropping from {removed_start}...", RNS.LOG_DEBUG)
+        for breakdown in self.turn_breakdowns:
+            breakdown.message_tokens = [mt for mt in breakdown.message_tokens if mt.index < removed_start]
+
     def to_dict(self) -> Dict[str, Any]:
         return { "last_conversation_length": self._last_conversation_length,
                  "turns": [ { "turn": bd.turn,

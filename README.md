@@ -258,6 +258,22 @@ Unlike certain other frameworks that shall remain nameless (but rhyme with "Toke
 
 You'll see the shift notification in the conversation transcript. The model sees it too, so it knows context was lost. Your first user message is always preserved - continuity matters, even when memory doesn't.
 
+**Session Surgery**
+
+Sometimes the model does something spectacularly stupid, like dumping a 375 KB base64 string into the conversation as a tool result, bloating every subsequent request until the session is unusable. Interrupt it with Ctrl-C (decline retention when asked), and cut the mess out:
+
+```
+lc> /drop 1
+⚠ Drop 2 messages?
+  [Tool] 375 KB Shell.exec: "JVBERi0xLjQKJcTl8qXi66O...…"
+  [lc]   tool call: Shell.exec
+  └─ includes 1 coupled tool message to keep the conversation valid
+Drop 2 message(s)? [y/N] y
+✓ Dropped 2 messages (375 KB)
+```
+
+`/drop N` removes the last N non-system messages. Tool calls and their results are treated as atomic units; if you drop a tool result, its originating tool-call message goes with it, so the session stays structurally valid for the model API. Confirm with `y`, and the session is backed up to a numbered file first, then token accounting is recalculated and the modified session saved.
+
 ### Session Inspection & Streaming
 
 You want a fancy new UI? We already have UI at home. But okay, sometimes you want to watch the chaos unfold in style. Or maybe you just want to review what happened while you were making coffee.

@@ -560,6 +560,73 @@ class Session:
         except Exception as e:
             print(f"\nError: {e}", file=sys.stderr)
 
+    def drop_messages(self, n: int = 1, dry_run: bool = False) -> List[Dict[str, Any]]:
+        if n < 1: raise ValueError(f"Number of messages to drop must be at least 1, got {n}")
+
+        non_system = [m for m in self.conversation if m.get("role") != "system"]
+        if n > len(non_system): raise ValueError(f"Cannot drop {n} message(s), only {len(non_system)} available before the system prompt")
+
+        drop_start = len(self.conversation)
+        pending_tool_call_ids = set()
+        dropped = 0
+        i = len(self.conversation) - 1
+
+        while i >= 0 and dropped < n:
+            msg = self.conversation[i]
+            if msg.get("role") == "system":
+                i -= 1
+                continue
+
+            drop_start = i
+            dropped += 1
+
+            if msg.get("role") == "tool":
+                tool_call_id = msg.get("tool_call_id")
+                if tool_call_id: pending_tool_call_ids.add(tool_call_id)
+
+            elif msg.get("role") == "assistant":
+                tool_calls = msg.get("tool_calls") or []
+                ids = {tc.get("id") for tc in tool_calls if tc.get("id")}
+                if ids: pending_tool_call_ids -= ids
+
+            i -= 1
+
+        # Expand the range backwards until every dropped tool result has its
+        # referencing assistant message (and thus its full exchange) included.
+        while pending_tool_call_ids and i >= 0:
+            msg = self.conversation[i]
+            if msg.get("role") == "assistant":
+                ids = {tc.get("id") for tc in (msg.get("tool_calls") or []) if tc.get("id")}
+                if ids & pending_tool_call_ids:
+                    drop_start = i
+                    pending_tool_call_ids -= ids
+            i -= 1
+
+        if pending_tool_call_ids:
+            RNS.log(f"Drop left {len(pending_tool_call_ids)} unresolved tool call reference(s); conversation was already malformed", RNS.LOG_WARNING)
+
+        candidates = self.conversation[drop_start:]
+
+        if not dry_run:
+            if self.context_shift_manager is not None:
+                try:
+                    backup_path = self.context_shift_manager._create_backup()
+                    if backup_path: RNS.log(f"Session backed up to {backup_path.name} before drop", RNS.LOG_DEBUG)
+                except Exception as e: RNS.log(f"Could not create session backup before drop: {e}", RNS.LOG_ERROR)
+
+            del self.conversation[drop_start:]
+
+            if self.context_analyzer is not None:
+                self.context_analyzer.rebuild_indices_after_drop(drop_start)
+                self.input_tokens = self.context_analyzer.recalculate_from_messages(self.conversation)
+                self.context_analyzer._last_conversation_length = len(self.conversation)
+                self.context_analyzer._last_prompt_tokens = self.input_tokens
+
+            self.rebuild_loaded_skills()
+            self.save()
+
+        return candidates
+
     def _context_limit(self) -> int:
         try: return self.get_model_config().get("context_limit", 128000)
         except Exception: return 128000
