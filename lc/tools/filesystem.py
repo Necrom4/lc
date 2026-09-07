@@ -76,6 +76,16 @@ class Filesystem(Toolkit):
             if not file_path.exists():
                 return f"File not found: {path}"
             
+            # Check size limit
+            limit_mb = 50
+            if self.context and self.context.model:
+                model_config = self.context.model
+                limit_mb = model_config.get("image_size_limit", 50)
+            limit_bytes = limit_mb * 1024 * 1024
+            file_size = file_path.stat().st_size
+            if file_size > limit_bytes:
+                return f"Image file exceeds size limit of {limit_mb} MB ({file_size / (1024*1024):.1f} MB)"
+
             # Detect mime type
             suffix = file_path.suffix.lower()
             mime_types = { '.png': 'image/png',
