@@ -9,11 +9,16 @@ A minimal, truly local agentic command executor.
 
 from setuptools import setup, find_packages
 import os
+import sys
 
 here = os.path.abspath(os.path.dirname(__file__))
 
 with open(os.path.join(here, "README.md"), "r", encoding="utf-8") as f: long_description = f.read()
 exec(open("lc/_version.py", "r").read())
+
+if "--getversion" in sys.argv:
+    print(__version__, end="")
+    exit(0)
 
 package_data = {"lc": [ "data/README.md",
                         "data/GUIDE.md",
