@@ -100,7 +100,7 @@ That being said, things will change, rapidly. Data formats might break, argument
 ```bash
 # Obtain a release .whl file, either by floppy
 # or download. Then install with:
-pip install ./lc-0.5.7-py3-none-any.whl
+pip install ./lc-1.0.0-py3-none-any.whl
 
 # Yes, it actually fits on a floppy.
 ```
