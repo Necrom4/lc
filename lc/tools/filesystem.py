@@ -16,13 +16,13 @@ class Filesystem(Toolkit):
     gate_level = 0
     
     @tool(gate_level=0)
-    def read(self, path: str, from_line: int = 0, lines: int = 1000) -> str:
+    def read(self, path: str, from_line: int = 1, lines: int = 1000) -> str:
         """
         Read contents of a file.
         
         Args:
             path: Path to the file to read
-            from_line: Start position of read in lines, defaults to beginning of file
+            from_line: First line to read, 1-indexed (default: 1, the first line)
             lines: Maximum number of lines to read
         
         Returns:
@@ -41,14 +41,30 @@ class Filesystem(Toolkit):
                 split   = content.splitlines()
                 total   = len(split)
                 
-                if total      <= lines: return content
-                else:
-                    selected   = split[from_line:from_line+lines]
-                    count      = len(selected)
-                    remaining  = total-(from_line+count)
-                    truncated  = "\n".join(selected)
-                    continuity = from_line+lines
-                    return f"{truncated}\n\n (showing {count} lines, {remaining} remaining in file, use from_line={continuity} to continue)"
+                # Clamp invalid values for leniency (read-only operation)
+                if from_line < 1: from_line = 1
+                if lines    < 1: lines    = 1
+                
+                if from_line > total:
+                    if total == 0: return "File is empty (0 lines)"
+                    return f"Error: from_line {from_line} is beyond the end of the file, which has {total} lines"
+                
+                # Full file fits: return it as-is without summary noise
+                if from_line == 1 and lines >= total:
+                    return content
+                
+                selected    = split[from_line-1:from_line-1+lines]
+                count       = len(selected)
+                end_line    = from_line+count-1
+                remaining   = total-end_line
+                truncated   = "\n".join(selected)
+                continuity  = end_line+1
+                
+                summary  = f"showing lines {from_line}-{end_line}"
+                if remaining > 0: summary += f", {remaining} remaining in file, use from_line={continuity} to continue"
+                else:             summary += f", end of file"
+                
+                return f"{truncated}\n\n ({summary})"
 
             except UnicodeDecodeError:
                 # Try as binary with limited output
@@ -407,6 +423,57 @@ class Filesystem(Toolkit):
             file_path.write_text(new_content, encoding='utf-8')
             
             return f"Successfully edited {path}"
+            
+        except Exception as e: return f"Error editing file: {e}"
+    
+    @tool(gate_level=1)
+    def edit_lines(self, path: str, from_line: int, to_line: int, new_content: str) -> str:
+        """
+        Edit a file by replacing a range of lines with new content.
+        
+        Args:
+            path: Path to the file
+            from_line: First line to replace, 1-indexed (first line is 1). May be one past the last line to append new content at the end of the file.
+            to_line: Last line to replace, 1-indexed and inclusive. May exceed the number of lines in the file to replace through the end.
+            new_content: Replacement text inserted in place of the replaced lines. An empty string deletes the lines.
+        
+        Returns:
+            Success message with the new line count, or error message
+        """
+        
+        try:
+            file_path = Path(path).expanduser()
+            if not file_path.exists(): return f"Error: File not found: {path}"
+            
+            content = file_path.read_text(encoding='utf-8')
+            split   = content.splitlines()
+            total   = len(split)
+            
+            if from_line < 1:       return f"Error: from_line must be 1 or greater (got {from_line}), lines are 1-indexed"
+            if to_line < from_line: return f"Error: to_line ({to_line}) must be greater than or equal to from_line ({from_line})"
+            if from_line > total+1:
+                if total == 0: return f"Error: File is empty"
+                return f"Error: from_line {from_line} is beyond the end of the file, which has {total} lines"
+            
+            # Compute the replacement span. to_line is clamped to the end of
+            # the file, so overshooting replaces through the last line.
+            before = split[:from_line-1]
+            if from_line > total:
+                # Appending at the end: empty span after the last line
+                after = []
+            else:
+                after = split[min(to_line, total):]
+            
+            new_lines    = new_content.splitlines() if new_content else []
+            result_lines = before + new_lines + after
+            result       = "\n".join(result_lines)
+            
+            # Preserve a trailing newline if the original file had one
+            if content.endswith("\n") and result_lines:
+                result += "\n"
+            
+            file_path.write_text(result, encoding='utf-8')
+            return f"Successfully edited {path} ({len(result_lines)} lines)"
             
         except Exception as e: return f"Error editing file: {e}"
     
