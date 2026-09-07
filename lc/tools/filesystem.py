@@ -74,7 +74,7 @@ class Filesystem(Toolkit):
             file_path = Path(path).expanduser()
             
             if not file_path.exists():
-                return f"Error: File not found: {path}"
+                return f"File not found: {path}"
             
             # Detect mime type
             suffix = file_path.suffix.lower()
@@ -84,7 +84,8 @@ class Filesystem(Toolkit):
                            '.gif': 'image/gif',
                            '.webp': 'image/webp' }
 
-            mime_type = mime_types.get(suffix, 'image/png')
+            mime_type = mime_types.get(suffix, None)
+            if not mime_type: return f"Image type is not supported"
             
             # Read and encode
             image_data = file_path.read_bytes()
@@ -110,9 +111,7 @@ class Filesystem(Toolkit):
         
         try:
             file_path = Path(path).expanduser()
-            
-            if not file_path.exists():
-                return f"Error: File not found: {path}"
+            if not file_path.exists(): return f"File not found: {path}"
             
             # Check size limit
             limit_mb = 50
@@ -122,7 +121,7 @@ class Filesystem(Toolkit):
             limit_bytes = limit_mb * 1024 * 1024
             file_size = file_path.stat().st_size
             if file_size > limit_bytes:
-                return f"Error: Video file exceeds size limit of {limit_mb} MB ({file_size / (1024*1024):.1f} MB)"
+                return f"Video file exceeds size limit of {limit_mb} MB ({file_size / (1024*1024):.1f} MB)"
             
             # Detect mime type
             suffix = file_path.suffix.lower()
@@ -135,7 +134,8 @@ class Filesystem(Toolkit):
                            '.mpeg': 'video/mpeg',
                            '.mpg': 'video/mpeg' }
 
-            mime_type = mime_types.get(suffix, 'video/mp4')
+            mime_type = mime_types.get(suffix, None)
+            if not mime_type: return f"Video type is not supported"
             
             # Read and encode
             video_data = file_path.read_bytes()
@@ -164,11 +164,25 @@ class Filesystem(Toolkit):
         import tempfile
         
         try:
+            mime_types = { '.mp3':  'audio/mpeg',
+                           '.wav':  'audio/wav',
+                           '.flac': 'audio/flac',
+                           '.ogg':  'audio/ogg',
+                           '.opus': 'audio/opus',
+                           '.m4a':  'audio/mp4',
+                           '.aac':  'audio/aac',
+                           '.wma':  'audio/x-ms-wma' }
+
             file_path = Path(path).expanduser()
-            
-            if not file_path.exists():
-                return f"Error: File not found: {path}"
-            
+            suffix    = file_path.suffix.lower()
+            read_path = file_path
+            tmp_path  = None
+
+            if not file_path.exists(): return f"File not found: {path}"
+
+            mime_type = mime_types.get(suffix, None)
+            if not mime_type: return f"Audio type is not supported"
+
             # Check size limit
             limit_mb = 50
             if self.context and self.context.model:
@@ -177,12 +191,7 @@ class Filesystem(Toolkit):
             limit_bytes = limit_mb * 1024 * 1024
             file_size = file_path.stat().st_size
             if file_size > limit_bytes:
-                return f"Error: Audio file exceeds size limit of {limit_mb} MB ({file_size / (1024*1024):.1f} MB)"
-            
-            suffix = file_path.suffix.lower()
-            read_path = file_path
-            mime_type = 'audio/mpeg'
-            tmp_path = None
+                return f"Audio file exceeds size limit of {limit_mb} MB ({file_size / (1024*1024):.1f} MB)"
             
             # If not MP3, try to transcode to MP3 with ffmpeg
             if suffix != '.mp3':
@@ -193,7 +202,11 @@ class Filesystem(Toolkit):
                         tmp_path = Path(tmp_path_str)
                         result = subprocess.run(["ffmpeg", "-y", "-i", str(file_path), "-ar", "16000", "-ac", "1", "-b:a", "32k", str(tmp_path)],
                                                 capture_output=True, text=True)
-                        if result.returncode == 0: read_path = tmp_path
+                        if result.returncode == 0:
+                            read_path = tmp_path
+                            suffix    = ".mp3"
+                            mime_type = 'audio/mpeg'
+
                         else:
                             # Transcoding failed, fall back to original
                             tmp_path.unlink(missing_ok=True)
@@ -203,26 +216,13 @@ class Filesystem(Toolkit):
                         if tmp_path:
                             tmp_path.unlink(missing_ok=True)
                             tmp_path = None
-            
-            # If we didn't convert (or conversion failed), detect original mime type
-            if read_path == file_path:
-                mime_types = { '.mp3': 'audio/mpeg',
-                               '.wav': 'audio/wav',
-                               '.flac': 'audio/flac',
-                               '.ogg': 'audio/ogg',
-                               '.opus': 'audio/opus',
-                               '.m4a': 'audio/mp4',
-                               '.aac': 'audio/aac',
-                               '.wma': 'audio/x-ms-wma' }
-                mime_type = mime_types.get(suffix, 'audio/mpeg')
-            
+
             # Read and encode
             audio_data = read_path.read_bytes()
             encoded = base64.b64encode(audio_data).decode('utf-8')
             
             # Clean up temp file if we created one
-            if tmp_path:
-                tmp_path.unlink(missing_ok=True)
+            if tmp_path: tmp_path.unlink(missing_ok=True)
             
             return f"data:{mime_type};base64,{encoded}"
             

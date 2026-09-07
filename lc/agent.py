@@ -418,7 +418,7 @@ class Agent:
         
         path = arguments.get("path", "image")
         filename = path.split("/")[-1] if "/" in path else path
-        if not image_data.startswith("data:image/"): return [{"type": "text", "text": f"[Invalid image data for {filename}]"}]
+        if not image_data.startswith("data:image/"): return [{"type": "text", "text": f"[Invalid image data for {filename}: {image_data[:128] if image_data else 'No data returned'}]"}]
         
         match = re.match(r"data:([^;]+);base64,(.+)", image_data)
         if not match: return [{"type": "text", "text": f"[Could not parse image data for {filename}]"}]
@@ -437,7 +437,7 @@ class Agent:
         
         path = arguments.get("path", "video")
         filename = path.split("/")[-1] if "/" in path else path
-        if not video_data.startswith("data:video/"): return [{"type": "text", "text": f"[Invalid video data for {filename}]"}]
+        if not video_data.startswith("data:video/"): return [{"type": "text", "text": f"[Invalid video data for {filename}: {video_data[:128] if video_data else 'No data returned'}]"}]
         
         match = re.match(r"data:([^;]+);base64,(.+)", video_data)
         if not match: return [{"type": "text", "text": f"[Could not parse video data for {filename}]"}]
@@ -456,7 +456,7 @@ class Agent:
         
         path = arguments.get("path", "audio")
         filename = path.split("/")[-1] if "/" in path else path
-        if not audio_data.startswith("data:audio/"): return [{"type": "text", "text": f"[Invalid audio data for {filename}]"}]
+        if not audio_data.startswith("data:audio/"): return [{"type": "text", "text": f"[Invalid audio data for {filename}: {audio_data[:128] if audio_data else 'No data returned'}]"}]
         
         match = re.match(r"data:([^;]+);base64,(.+)", audio_data)
         if not match: return [{"type": "text", "text": f"[Could not parse audio data for {filename}]"}]
