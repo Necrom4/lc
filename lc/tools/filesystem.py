@@ -164,11 +164,11 @@ class Filesystem(Toolkit):
                 
                 # Render the requested page. ImageMagick page indices are
                 # 0-based, so convert from the 1-indexed page parameter.
-                # Escape any brackets in the filename so they are not
-                # interpreted as a page selector by ImageMagick.
+                # The trailing [page] selector is appended unescaped; ImageMagick
+                # resolves the final bracket group as the page selector and
+                # handles brackets within the filename itself correctly.
                 page_index = page - 1
-                render_target = f"{file_path}".replace("[", "\\[").replace("]", "\\]")
-                render_target = f"{render_target}[{page_index}]"
+                render_target = f"{file_path}[{page_index}]"
                 
                 result = subprocess.run([render_cmd, "-density", str(density),
                                          render_target,
