@@ -2,11 +2,13 @@
 
 """Filesystem toolkit for lc."""
 
+import RNS
 from pathlib import Path
 from typing import Optional
 
 from lc.toolkit import Toolkit, tool
 
+IMAGE_CONVERSION = True
 
 class Filesystem(Toolkit):
     """Toolkit for filesystem operations."""
@@ -88,17 +90,31 @@ class Filesystem(Toolkit):
 
             # Detect mime type
             suffix = file_path.suffix.lower()
-            mime_types = { '.png': 'image/png',
-                           '.jpg': 'image/jpeg',
+            mime_types = { '.png':  'image/png',
+                           '.jpg':  'image/jpeg',
                            '.jpeg': 'image/jpeg',
-                           '.gif': 'image/gif',
-                           '.webp': 'image/webp' }
+                           '.bmp':  'image/bmp',
+                           '.gif':  'image/gif',
+                           '.webp': 'image/webp',
+                           '.avif': 'image/avif' }
 
             mime_type = mime_types.get(suffix, None)
             if not mime_type: return f"Image type is not supported"
+
+            convert_suffixes = {'.gif', '.webp', '.avif'}
+            if IMAGE_CONVERSION and suffix in convert_suffixes:
+                converted = self._convert_image(file_path)
+                if converted is not None:
+                    image_data = converted
+                    mime_type = 'image/png'
+                else: image_data = file_path.read_bytes()
+            else: image_data = file_path.read_bytes()
             
-            # Read and encode
-            image_data = file_path.read_bytes()
+            # Check size limit of resulting data
+            if len(image_data) > limit_bytes:
+                return f"Image file exceeds size limit of {limit_mb} MB ({len(image_data) / (1024*1024):.1f} MB)"
+            
+            # Encode
             encoded = base64.b64encode(image_data).decode('utf-8')
             
             return f"data:{mime_type};base64,{encoded}"
@@ -141,17 +157,11 @@ class Filesystem(Toolkit):
             density = max(50, min(density, 300))
             
             # Locate renderer: prefer ImageMagick 7 "magick", fall back to "convert" (ImageMagick 6)
-            render_cmd = shutil.which("magick")
+            render_cmd = self._find_renderer()
             if not render_cmd:
-                convert_cmd = shutil.which("convert")
-                # On Windows, "convert" resolves to the NTFS converter utility,
-                # which is not ImageMagick. Skip it in that case.
-                if convert_cmd and not (os.name == "nt" and "System32" in convert_cmd):
-                    render_cmd = convert_cmd
-                else:
-                    return ("Error: PDF rendering requires ImageMagick, which was not found. "
-                            "Install it with e.g. 'sudo apt install imagemagick' (Debian/Ubuntu), "
-                            "'brew install imagemagick' (macOS), or your system package manager.")
+                return ("Error: PDF rendering requires ImageMagick, which was not found. "
+                        "Install it with e.g. 'sudo apt install imagemagick' (Debian/Ubuntu), "
+                        "'brew install imagemagick' (macOS), or your system package manager.")
             
             # Ghostscript is ImageMagick's delegate for PDF rendering
             if not shutil.which("gs"):
@@ -427,3 +437,51 @@ class Filesystem(Toolkit):
             return "\n".join(entries) if entries else "Empty directory"
             
         except Exception as e: return f"Error listing directory: {e}"
+
+    ####################
+    # Internal Helpers #
+    ####################
+
+    def _find_renderer(self) -> Optional[str]:
+        import os
+        import shutil
+        
+        render_cmd = shutil.which("magick")
+        if render_cmd: return render_cmd
+        
+        convert_cmd = shutil.which("convert")
+        # On Windows, "convert" resolves to the NTFS converter utility,
+        # which is not ImageMagick. Skip it in that case.
+        if convert_cmd and not (os.name == "nt" and "System32" in convert_cmd):
+            return convert_cmd
+        
+        return None
+    
+    def _convert_image(self, file_path: Path) -> Optional[bytes]:
+        import os
+        import subprocess
+        import tempfile
+        
+        render_cmd = self._find_renderer()
+        if not render_cmd: return None
+        
+        tmp_path = None
+        try:
+            fd, tmp_path_str = tempfile.mkstemp(suffix=".png")
+            os.close(fd)
+            tmp_path = Path(tmp_path_str)
+            
+            # The trailing [0] selects the first frame of multi-frame
+            # inputs, and is a no-op for single-frame images.
+            result = subprocess.run([render_cmd, f"{file_path}[0]", str(tmp_path)],
+                                    capture_output=True, text=True, timeout=60)
+            if result.returncode != 0: return None
+            
+            return tmp_path.read_bytes()
+        
+        except Exception as e:
+            RNS.log(f"Could not convert image {file_path} to PNG: {e}", RNS.LOG_WARNING)
+            return None
+        
+        finally:
+            if tmp_path: tmp_path.unlink(missing_ok=True)
