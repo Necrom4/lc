@@ -33,7 +33,12 @@ release: build_wheel
 
 debug: remove_symlinks build_wheel
 
+local: release sign
+
+sign:
+	rngit release rns://7649a50d84610232d1416b41d2896aff/tools/lc create $$(python setup.py --getversion):dist --name lc --local
+
 upload:
 	@echo Ready to publish release over Reticulum
 	@read VOID
-	rngit release rns://7649a50d84610232d1416b41d2896aff/tools/lc create $$(python setup.py --getversion):dist --name rns
+	rngit release rns://7649a50d84610232d1416b41d2896aff/tools/lc create $$(python setup.py --getversion):dist --name lc
