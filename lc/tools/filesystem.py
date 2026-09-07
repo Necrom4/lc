@@ -95,6 +95,115 @@ class Filesystem(Toolkit):
             
         except Exception as e: return f"Error reading image: {e}"
     
+    @tool(gate_level=0, modality="image")
+    def view_pdf(self, path: str, page: int = 1, density: int = 175) -> str:
+        """
+        View a page of a PDF file in vision modality.
+        
+        Args:
+            path: Path to the PDF file
+            page: Page number to view, 1-indexed (default: 1)
+            density: Render resolution in DPI (default: 175, range 50-300; use higher values for fine text)
+        
+        Returns:
+            The rendered page image in vision modality for direct viewing, or error message
+        """
+        
+        import base64
+        import os
+        import re
+        import shutil
+        import subprocess
+        import tempfile
+        
+        try:
+            file_path = Path(path).expanduser()
+            
+            if not file_path.exists():  return f"File not found: {path}"
+            if not file_path.is_file(): return f"Not a file: {path}"
+            
+            suffix = file_path.suffix.lower()
+            if suffix != '.pdf': return f"File is not a PDF: {path}"
+            
+            if page < 1: return f"Error: Page number must be 1 or greater (got {page}), pages are 1-indexed"
+            
+            # Clamp density to a sane range; rendered size scales ~quadratically with density
+            density = max(50, min(density, 300))
+            
+            # Locate renderer: prefer ImageMagick 7 "magick", fall back to "convert" (ImageMagick 6)
+            render_cmd = shutil.which("magick")
+            if not render_cmd:
+                convert_cmd = shutil.which("convert")
+                # On Windows, "convert" resolves to the NTFS converter utility,
+                # which is not ImageMagick. Skip it in that case.
+                if convert_cmd and not (os.name == "nt" and "System32" in convert_cmd):
+                    render_cmd = convert_cmd
+                else:
+                    return ("Error: PDF rendering requires ImageMagick, which was not found. "
+                            "Install it with e.g. 'sudo apt install imagemagick' (Debian/Ubuntu), "
+                            "'brew install imagemagick' (macOS), or your system package manager.")
+            
+            # Ghostscript is ImageMagick's delegate for PDF rendering
+            if not shutil.which("gs"):
+                return ("Error: PDF rendering requires Ghostscript (ImageMagick's PDF delegate), "
+                        "which was not found. Install it with e.g. 'sudo apt install ghostscript' "
+                        "(Debian/Ubuntu), 'brew install ghostscript' (macOS), or your system package manager.")
+            
+            # Check size limit for the rendered output
+            limit_mb = 50
+            if self.context and self.context.model:
+                model_config = self.context.model
+                limit_mb = model_config.get("image_size_limit", 50)
+            limit_bytes = limit_mb * 1024 * 1024
+            
+            tmp_path = None
+            try:
+                fd, tmp_path_str = tempfile.mkstemp(suffix=".png")
+                os.close(fd)
+                tmp_path = Path(tmp_path_str)
+                
+                # Render the requested page. ImageMagick page indices are
+                # 0-based, so convert from the 1-indexed page parameter.
+                # Escape any brackets in the filename so they are not
+                # interpreted as a page selector by ImageMagick.
+                page_index = page - 1
+                render_target = f"{file_path}".replace("[", "\\[").replace("]", "\\]")
+                render_target = f"{render_target}[{page_index}]"
+                
+                result = subprocess.run([render_cmd, "-density", str(density),
+                                         render_target,
+                                         "-background", "white",
+                                         "-alpha", "remove", "-alpha", "off",
+                                         str(tmp_path)],
+                                        capture_output=True, text=True, timeout=60)
+                
+                if result.returncode != 0:
+                    stderr = result.stderr or ""
+                    # Ghostscript errors carry the page count, e.g.:
+                    # "Requested FirstPage is greater than the number of pages in the file: 267"
+                    match = re.search(r"number of pages in the file:\s*(\d+)", stderr)
+                    if match:
+                        total_pages = int(match.group(1))
+                        return f"Error: Page {page} is out of range, the PDF has {total_pages} pages"
+                    return f"Error rendering PDF page {page}: {stderr.strip() or 'unknown render error'}"
+                
+                rendered_size = tmp_path.stat().st_size
+                if rendered_size > limit_bytes:
+                    return (f"Error: Rendered PDF page exceeds size limit of {limit_mb} MB "
+                            f"({rendered_size / (1024*1024):.1f} MB). Try a lower density.")
+                
+                # Read and encode
+                image_data = tmp_path.read_bytes()
+                encoded = base64.b64encode(image_data).decode('utf-8')
+                
+                return f"data:image/png;base64,{encoded}"
+            
+            finally:
+                if tmp_path: tmp_path.unlink(missing_ok=True)
+        
+        except subprocess.TimeoutExpired: return f"Error: PDF page rendering timed out after 60 seconds"
+        except Exception as e: return f"Error rendering PDF: {e}"
+    
     @tool(gate_level=0, modality="video")
     def view_video(self, path: str) -> str:
         """
