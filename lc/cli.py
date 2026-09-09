@@ -223,7 +223,8 @@ def follow_session(config: Config, session_ref: str, verbose: bool = True) -> in
                                     print(reasoning_content.lstrip().rstrip())
                                     print("```")
                                     print()
-                                print(text)
+                                if type(text) == str: print(text)
+                                else: print("Non-text data")
                                 print()
                             elif role == "tool":
                                 text = content or ""
@@ -233,15 +234,17 @@ def follow_session(config: Config, session_ref: str, verbose: bool = True) -> in
                                 print(f"**Call ID:** `{tool_call_id or 'unknown'}`")
                                 print()
                                 print("````")
-                                print(text.lstrip().rstrip())
+                                if type(text) == str: print(text.lstrip().rstrip())
+                                else: print("Non-text data")
                                 print("````")
                                 print()
                             elif role == "user":
                                 text = content or ""
                                 print(f"### Message {msg_num}: User")
                                 print()
-                                for line in text.splitlines():
-                                    print(f"> {line}")
+                                if not type(text) == str: print("> Non-text data")
+                                else:
+                                    for line in text.splitlines(): print(f"> {line}")
                                 print()
                         
                         sys.stdout.flush()
@@ -598,7 +601,8 @@ def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> i
                     add(reasoning_content.lstrip().rstrip())
                     add("```")
                     add()
-                add(text)
+                if type(text) == str: add(text)
+                else: add("Non-text data")
                 add()
         
         elif role == "tool":
@@ -616,7 +620,8 @@ def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> i
             add()
             # add("/// details | Tool Output")
             add("````")
-            add(text)
+            if type(text) == str: add(text)
+            else: add("Non-text data")
             add("````")
             # add("///")
             add()
