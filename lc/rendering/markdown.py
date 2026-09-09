@@ -2,10 +2,13 @@
 
 import RNS
 import re
+import time
+import random
 import shutil
 from typing import Optional, TextIO, List, Tuple
 
 from lc.charwidth import display_width, grapheme_clusters
+from lc.rendering.util import SPINNER_FRAMES, SYSTEM_ICON, THINKING_ICON
 
 class MarkdownFormatter:
     # ANSI escape sequences
@@ -468,6 +471,7 @@ class StreamingMarkdownRenderer:
     CLEAR_LINE = "\x1b[2K"          # Erase entire line
     CURSOR_UP = "\x1b[{}A"          # CUU - Cursor Up N lines
     CLEAR_TO_END = "\x1b[J"         # ED0 - Erase from cursor to end of screen
+    FRAME_INTERVAL = 0.025          # Spinner frame interval
     
     def __init__(self, formatter: MarkdownFormatter, stream: TextIO):
         self.formatter = formatter
@@ -479,20 +483,32 @@ class StreamingMarkdownRenderer:
 
         self.in_table = False
         self.table_buffer = []
-        
+
         self._term_width = self._get_terminal_width()
+        self._term_height = self._get_terminal_height()
         self._provisional_active = False  # Whether provisional output is on screen
-    
+        self._provisional_paused = False  # Whether provisional echoing is paused
+        self._paused_offset = 0           # Frozen cursor offset while paused
+        self._last_pause_frame = 0.0      # Time of the last pause spinner frame
+
     def _get_terminal_width(self) -> int:
         try:
             size = shutil.get_terminal_size()
             return max(size.columns, 4)
-        
         except Exception: return 80  # Default fallback
-    
-    def _update_term_width(self) -> None: self._term_width = self._get_terminal_width()
-    
+
+    def _get_terminal_height(self) -> int:
+        try:
+            size = shutil.get_terminal_size()
+            return max(size.lines, 3)
+        except Exception: return 24  # Default fallback
+
+    def _update_term_size(self) -> None:
+        self._term_width = self._get_terminal_width()
+        self._term_height = self._get_terminal_height()
+
     def ingest(self, chunk: str) -> None:
+        if self._provisional_paused: self._update_pause_spinner()
         while chunk:
             if '\n' in chunk:
                 # Split at first newline
@@ -502,31 +518,61 @@ class StreamingMarkdownRenderer:
                 chunk = post
 
             else:
-                # No newline - buffer and output provisionally
+                if (self.in_table and not self._provisional_paused and self._echo_exceeds_rows(display_width(self.line_buffer + chunk))):
+                    self._pause_provisional(self._provisional_cursor_offset() + 1)
+
                 self.line_buffer += chunk
                 if chunk: self._write_provisional(chunk)
                 break
-    
+
     def _write_provisional(self, text: str) -> None:
-        if not self._provisional_active: self._update_term_width()
+        if self._provisional_paused: return
+        if not self._provisional_active: self._update_term_size()
         self.stream.write(text)
         self.stream.flush()
         self._provisional_active = True
-    
+
     def _provisional_cursor_offset(self) -> int:
+        if self._provisional_paused: return self._paused_offset
         W = self._term_width
-        offset = 0
-        
-        if self.in_table:
-            for row in self.table_buffer:
-                w = display_width(row)
-                offset += max(1, (w + W - 1) // W)
-        
+        offset = self._rows_offset()
         if self.line_buffer:
             w = display_width(self.line_buffer)
             if w > 0: offset += (w - 1) // W
-        
+
         return offset
+
+    def _rows_offset(self) -> int:
+        W = self._term_width
+        return sum(max(1, (display_width(row) + W - 1) // W) for row in self.table_buffer)
+
+    def _echo_exceeds_rows(self, echo_width: int) -> bool:
+        offset = self._rows_offset()
+        if echo_width > 0: offset += (echo_width - 1) // self._term_width
+        return offset >= self._term_height - 1
+
+    def _pause_provisional(self, paused_offset: int) -> None:
+        self._paused_offset = paused_offset
+        self._provisional_paused = True
+        self.stream.write('\n')
+        self.stream.flush()
+        self._last_pause_frame = 0.0
+        self._draw_pause_spinner()
+
+    def _draw_pause_spinner(self) -> None:
+        frame = random.choice(SPINNER_FRAMES)
+        self.stream.write(f"\r{self.CLEAR_LINE}{SYSTEM_ICON} {THINKING_ICON} Receiving... {frame} ")
+        self.stream.flush()
+
+    def _update_pause_spinner(self) -> None:
+        if time.time() > self._last_pause_frame + self.FRAME_INTERVAL:
+            self._draw_pause_spinner()
+            self._last_pause_frame = time.time()
+
+    def clear_pause_spinner(self) -> None:
+        if self._provisional_paused:
+            self.stream.write("\r" + self.CLEAR_LINE)
+            self.stream.flush()
     
     def _flush_line(self, pre: str = "", end="\n") -> None:
         line = self.line_buffer
@@ -586,8 +632,13 @@ class StreamingMarkdownRenderer:
 
             # The row has been fully echoed raw at this point, so terminate it
             # with a newline to keep the block model (newline-terminated rows)
-            # consistent
-            self._write_provisional('\n')
+            # consistent. If that newline would land the cursor on the final
+            # terminal row, pause instead: the newline becomes the pause
+            # transition, and the spinner takes the final row
+            if not self._provisional_paused and self._rows_offset() >= self._term_height - 1:
+                self._pause_provisional(self._rows_offset())
+            else:
+                self._write_provisional('\n')
 
         else:
             # Not a table row
@@ -660,8 +711,10 @@ class StreamingMarkdownRenderer:
         # Reset state
         self.in_table = False
         self.table_buffer = []
+        self._provisional_paused = False
+        self._paused_offset = 0
         self._provisional_active = False
-    
+
     def _clear_provisional(self) -> None:
         if not self._provisional_active: return
 
@@ -669,10 +722,14 @@ class StreamingMarkdownRenderer:
         lines_up = self._provisional_cursor_offset()
         if lines_up > 0: self.stream.write(self.CURSOR_UP.format(lines_up))
 
-        # Carriage return to start of line, then clear to end
+        # Carriage return to start of line, then clear to end. While the
+        # echo was paused, this also removes the spinner line below the
+        # block, since the cursor was parked on it
         self.stream.write('\r' + self.CLEAR_TO_END)
         self.stream.flush()
 
+        self._provisional_paused = False
+        self._paused_offset = 0
         self._provisional_active = False
     
     def _write_formatted(self, text: str) -> None:
@@ -712,4 +769,6 @@ class StreamingMarkdownRenderer:
         self.code_fence_indent = ""
         self.in_table = False
         self.table_buffer = []
+        self._provisional_paused = False
+        self._paused_offset = 0
         self._provisional_active = False

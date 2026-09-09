@@ -16,7 +16,7 @@ from typing import Optional, Dict, Any, List
 from lc import charwidth
 from lc.rendering.markdown import MarkdownFormatter, StreamingMarkdownRenderer
 from lc.rendering.speech import StreamingSpeechPreprocessor, ABBREVS
-from lc.rendering.util import GATE_DESCRIPTIONS
+from lc.rendering.util import GATE_DESCRIPTIONS, SPINNER_FRAMES, SYSTEM_ICON, THINKING_ICON, DONE_THINKING_ICON
 
 
 class TTYRenderer:
@@ -36,9 +36,9 @@ class TTYRenderer:
     CLEAR_LINE = "\x1b[2K"
     MOVE_UP    = "\033[A"
 
-    THINKING_ICON      = "⧖"
-    DONE_THINKING_ICON = "⧗"
-    SYSTEM_ICON        = "⚙"
+    THINKING_ICON      = THINKING_ICON
+    DONE_THINKING_ICON = DONE_THINKING_ICON
+    SYSTEM_ICON        = SYSTEM_ICON
 
     FRAME_INTERVAL = 0.025
 
@@ -901,6 +901,7 @@ class TTYRenderer:
         if self._in_reasoning:
             # Ends the reasoning block and resets formatting
             self._guard_reasoning()
+        if self._md_streamer: self._md_streamer.clear_pause_spinner()
         if self._last_streamed == "content":
             # Terminate the partial content line
             self.write("\n", end="")
@@ -943,10 +944,3 @@ class TTYRenderer:
         lsep = f"{self.DIM}\\{self.RESET}"
         display = f"{lsep}".join(display.rstrip().splitlines())
         return display
-
-
-SPINNER_FRAMES = ['□□□□□□□□', '■□□□□□□□', '□■□□□□□□', '□□■□□□□□', '□□□■□□□□', '□□□□■□□□', '□□□□□■□□', '□□□□□□■□',
-                  '□□□□□□□■', '□□□□■■□□', '□□□□□■■□', '■□■□□□□□', '□■□■□□□□', '□□■□■□□□', '□□□■□■□□', '□□□□■□■□',
-                  '□□□□□■□■', '■□□■□□■□', '□■□□■□□■', '□□□□■■□■', '□■□■□□□□', '□■■□■□□□', '□□■□■■□□', '□□□■■□■□',
-                  '□□□□■□■■', '■□■□■□■□', '□■□■□■□■', '■■■□■□□□', '□□■□■□■□', '□□□■□■□■', '□■■□■□□□', '□■□■□■□□',
-                  '□□■□□■■□', '□□□■□■□■', '■□■■□■□□', '□■□□□□■□', '□□■■□■□■', '■□■□■□■□', '□■□■■□□■']
