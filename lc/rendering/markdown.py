@@ -7,10 +7,13 @@ from typing import Optional, TextIO, List, Tuple
 
 from lc.vendor import wcwidth
 def display_width(text: str) -> int:
-    # wcswidth returns -1 for non-printable strings,
-    # fallback to len in this case
-    w = wcwidth.wcswidth(text)
-    return w if w is not None and w >= 0 else len(text)
+    # Fast path for printable ASCII
+    if text.isascii() and text.isprintable(): return len(text)
+    total = 0
+    for ch in text:
+        w = wcwidth.wcwidth(ch)
+        total += w if w is not None and w > 0 else 0
+    return total
 
 class MarkdownFormatter:
     # ANSI escape sequences
@@ -344,7 +347,7 @@ class MarkdownFormatter:
         result.append(f"{self.DIM}{border}{self.RESET}")
         
         # Header row
-        header_line = self.TABLE_V
+        header_line = f"{self.DIM}{self.TABLE_V}{self.RESET}"
         for i, cell in enumerate(header_cells):
             formatted = self._format_inline(cell)
             padded = self._pad_cell(formatted, col_widths[i], 'left')
@@ -375,7 +378,7 @@ class MarkdownFormatter:
         
         # Data rows
         for row in data_rows:
-            row_line = self.TABLE_V
+            row_line = f"{self.DIM}{self.TABLE_V}{self.RESET}"
             for i, cell in enumerate(row):
                 formatted = self._format_inline(cell)
                 padded = self._pad_cell(formatted, col_widths[i], alignments[i])
@@ -478,10 +481,8 @@ class StreamingMarkdownRenderer:
 
         self.in_table = False
         self.table_buffer = []
-        self.table_row_widths = []        # Display width of each provisional table row
         
         self._term_width = self._get_terminal_width()
-        self._provisional_width = 0       # Display columns of provisional output
         self._provisional_active = False  # Whether provisional output is on screen
     
     def _get_terminal_width(self) -> int:
@@ -509,30 +510,42 @@ class StreamingMarkdownRenderer:
                 break
     
     def _write_provisional(self, text: str) -> None:
-        # Update terminal width before significant operations
         if not self._provisional_active: self._update_term_width()
-        
         self.stream.write(text)
         self.stream.flush()
-        
-        # Track display width (excluding any ANSI that might be in text)
-        self._provisional_width += display_width(text)
         self._provisional_active = True
+    
+    def _provisional_cursor_offset(self) -> int:
+        W = self._term_width
+        offset = 0
+        
+        if self.in_table:
+            for row in self.table_buffer:
+                w = display_width(row)
+                offset += max(1, (w + W - 1) // W)
+        
+        if self.line_buffer:
+            w = display_width(self.line_buffer)
+            if w > 0: offset += (w - 1) // W
+        
+        return offset
     
     def _flush_line(self, pre: str = "", end="\n") -> None:
         line = self.line_buffer
-        self.line_buffer = ""
 
         if line == "": self.consecutive_newlines += 1
         else:          self.consecutive_newlines  = 0
-        
+
+        # Complete the raw echo of this line before branching
+        if pre: self._write_provisional(pre)
+
         # Check for code fence
         is_fence, fence_indent = self.formatter.detect_code_fence(line)
-        
+
         if is_fence:
             # Flush any pending table before code fence
             if self.in_table: self._flush_table()
-            
+
             if not self.in_code_block:
                 self.in_code_block = True
                 self.code_fence_indent = fence_indent
@@ -544,44 +557,58 @@ class StreamingMarkdownRenderer:
                 self._write_formatted(self.formatter.format_codeblock_end())
                 self.in_code_block = False
                 self.code_fence_indent = ""
-            
+
+            self.line_buffer = ""
             self.stream.write('\n')
             self.stream.flush()
             return
-        
+
         if self.in_code_block:
             # Inside code block - format and output
             self._clear_provisional()
             formatted = self.formatter.format_line(line, mode="codeblock", indent=self.code_fence_indent)
             self._write_formatted(formatted)
+            self.line_buffer = ""
             self.stream.write('\n')
             self.stream.flush()
             return
-        
+
         # Check for table handling
         if self.formatter.is_table_row(line):
             if not self.in_table:
                 # Starting potential table
                 self.in_table = True
                 self.table_buffer = [line]
-                self.table_row_widths = []
-                # Output provisionally and track row width
-                provisional_line = pre + '\n'
-                self._write_provisional(provisional_line)
-                # Store just the content width (excluding newline which adds 0 physical lines visually)
-                self.table_row_widths.append(display_width(line))
+                self.line_buffer = ""
 
             else:
                 # Continuing table
                 self.table_buffer.append(line)
-                provisional_line = pre + '\n'
-                self._write_provisional(provisional_line)
-                self.table_row_widths.append(display_width(line))
+                self.line_buffer = ""
+
+            # The row has been fully echoed raw at this point, so terminate it
+            # with a newline to keep the block model (newline-terminated rows)
+            # consistent
+            self._write_provisional('\n')
+
         else:
             # Not a table row
             if self.in_table:
                 # Check if we have a valid table
-                if len(self.table_buffer) >= 2 and self.formatter.is_table_separator(self.table_buffer[1]): self._flush_table()
+                if len(self.table_buffer) >= 2 and self.formatter.is_table_separator(self.table_buffer[1]):
+                    self._flush_table()
+
+                    # Output the line that broke the table. For a blank line
+                    # this restores the paragraph separator following the
+                    # table, which the newline written by _flush_table does
+                    # not provide on its own.
+                    self._clear_provisional()
+                    formatted = self.formatter.format_line(line)
+                    self._write_formatted(formatted)
+                    self.stream.write(end)
+                    self.stream.flush()
+                    self.line_buffer = ""
+
                 else:
                     # Not a real table - just clear provisional and output buffered lines formatted
                     self._clear_provisional()
@@ -593,14 +620,14 @@ class StreamingMarkdownRenderer:
 
                     self.in_table = False
                     self.table_buffer = []
-                    self.table_row_widths = []
-                    
+
                     # Continue to format current line
                     self._clear_provisional()
                     formatted = self.formatter.format_line(line)
                     self._write_formatted(formatted)
-                    self.stream.write('\n')
+                    self.stream.write(end)
                     self.stream.flush()
+                    self.line_buffer = ""
 
             else:
                 # Regular line
@@ -609,22 +636,22 @@ class StreamingMarkdownRenderer:
                 self._write_formatted(formatted)
                 self.stream.write(end)
                 self.stream.flush()
+                self.line_buffer = ""
+
     
     def _flush_table(self) -> None:
         if not self.in_table or len(self.table_buffer) < 2: return
-        
-        # Calculate how many physical terminal lines the provisional output occupies
-        # Each row: 1 line (hard newline) + wrapped lines from content exceeding term_width
-        lines_up = 0
-        
-        # A row of width W occupies ceil(W / term_width) physical lines
-        for row_width in self.table_row_widths: lines_up += max(1, (row_width + self._term_width - 1) // self._term_width)
+
+        # Move the cursor back to the start of the
+        # provisional block, and clear it before
+        # rendering the formatted table.
+        lines_up = self._provisional_cursor_offset()
         if lines_up > 0: self.stream.write(self.CURSOR_UP.format(lines_up))
-        
+
         # Carriage return and clear to end
         self.stream.write('\r' + self.CLEAR_TO_END)
         self.stream.flush()
-        
+
         # Output formatted table
         formatted_lines = self.formatter.format_table(self.table_buffer)
         for fl in formatted_lines:
@@ -632,31 +659,22 @@ class StreamingMarkdownRenderer:
             self.stream.write('\n')
             self.stream.flush()
 
-        self.stream.write('\n')
-        
         # Reset state
         self.in_table = False
         self.table_buffer = []
-        self.table_row_widths = []
-        self._provisional_width = 0
         self._provisional_active = False
     
     def _clear_provisional(self) -> None:
         if not self._provisional_active: return
-        
-        # Calculate how many terminal lines the provisional output occupies
-        if self._provisional_width == 0: lines_up = 0
-        else: lines_up = (self._provisional_width - 1) // self._term_width
-        
+
         # Move cursor up to the start of provisional output
+        lines_up = self._provisional_cursor_offset()
         if lines_up > 0: self.stream.write(self.CURSOR_UP.format(lines_up))
-        
+
         # Carriage return to start of line, then clear to end
         self.stream.write('\r' + self.CLEAR_TO_END)
         self.stream.flush()
-        
-        # Reset tracking
-        self._provisional_width = 0
+
         self._provisional_active = False
     
     def _write_formatted(self, text: str) -> None:
@@ -664,11 +682,16 @@ class StreamingMarkdownRenderer:
         self.stream.flush()
     
     def finalize(self) -> None:
-        # Flush any pending table first
+        # Flush any pending partial line first
+        if self.line_buffer: self._flush_line(end="")
+
+        # Flush any pending table
         if self.in_table:
             if len(self.table_buffer) >= 2 and self.formatter.is_table_separator(self.table_buffer[1]): self._flush_table()
             else:
-                # Not a real table - output buffered lines
+                # Not a real table, clear its raw
+                # echo and output buffered lines
+                self._clear_provisional()
                 for bl in self.table_buffer:
                     formatted = self.formatter.format_line(bl)
                     self._write_formatted(formatted)
@@ -677,11 +700,7 @@ class StreamingMarkdownRenderer:
 
                 self.in_table = False
                 self.table_buffer = []
-                self.table_row_widths = []
-        
-        # Flush remaining content as final line
-        if self.line_buffer: self._flush_line(end="")
-        
+
         # Close any unclosed code block
         if self.in_code_block:
             self._write_formatted(self.formatter.format_codeblock_end())
@@ -695,6 +714,4 @@ class StreamingMarkdownRenderer:
         self.code_fence_indent = ""
         self.in_table = False
         self.table_buffer = []
-        self.table_row_widths = []
-        self._provisional_width = 0
         self._provisional_active = False
