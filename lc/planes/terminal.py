@@ -136,8 +136,10 @@ class TTYRenderer:
     ####################
 
     def handle_command(self, command: str):
-        RNS.log(f"Got command: {command}")
-        if command.lower().startswith("speech on"):
+        RNS.log(f"Got command: {command}", RNS.LOG_DEBUG)
+        if command.lower() == "help": self._print_help()
+
+        elif command.lower().startswith("speech on"):
             self.enable_speech()
             if self._tts: print("Speech enabled\n")
 
@@ -207,8 +209,34 @@ class TTYRenderer:
         elif command.lower().startswith("drop"):
             self.handle_drop(command)
 
-    DROP_PREVIEW_BYTES = 64
+    def _print_help(self) -> None:
+        self.write_line(f"{self.BOLD}Interactive Commands{self.RESET}")
 
+        self.write_line(f"  {self.BOLD}/help{self.RESET}")
+        self.write_line(f"    You're reading it")
+
+        self.write_line(f"  {self.BOLD}drop [N]{self.RESET}")
+        self.write_line(f"    Excise the last N messages from context")
+
+        self.write_line(f"  {self.BOLD}speech on | off {self.RESET}")
+        self.write_line(f"    Enable, disable, or query TTS output.")
+
+        self.write_line(f"  {self.BOLD}speak{self.RESET}")
+        self.write_line(f"    Speak the last response,")
+        self.write_line(f"    replay if already synthesized")
+
+        self.write_line(f"  {self.BOLD}silence{self.RESET}")
+        self.write_line(f"    Stop the voices")
+
+        self.write_line(f"  {self.BOLD}autospeak on | off {self.RESET}")
+        self.write_line(f"    Auto-speak every response")
+
+        self.write_line(f"  {self.BOLD}gain [dB]{self.RESET}")
+        self.write_line(f"    Set or query voice gain in dB")
+
+        self.write_line(f"")
+
+    DROP_PREVIEW_BYTES = 64
     def handle_drop(self, command: str) -> None:
         if not self.can_prompt:
             print("Drop requires an interactive terminal for confirmation\n")
