@@ -13,6 +13,7 @@ import threading
 import subprocess
 
 from typing import Optional, Dict, Any, List
+from lc import charwidth
 from lc.rendering.markdown import MarkdownFormatter, StreamingMarkdownRenderer
 from lc.rendering.speech import StreamingSpeechPreprocessor, ABBREVS
 from lc.rendering.util import GATE_DESCRIPTIONS
@@ -54,6 +55,10 @@ class TTYRenderer:
         self._stt             = session.config.display.get("stt", False)             and self.mode == "tty"
         self._autospeak       = False
         self._voice_gain      = 0.0
+
+        # Printed character width policy for terminal rendering
+        self._width_calibration = session.config.display.get("width_calibration", "auto")
+        charwidth.configure(ambiguous_width=session.config.display.get("ambiguous_width", "narrow"))
 
         if self._tts: self._init_speech()
 
@@ -841,6 +846,23 @@ class TTYRenderer:
     ##################
     # Output Helpers #
     ##################
+
+    def calibrate_widths(self) -> None:
+        # Ground-truth calibration of printed character widths on the
+        # connected terminal. Only runs on an interactive TTY with the
+        # feature enabled; on failure or timeout, statically computed
+        # widths remain in effect.
+        if self._width_calibration != "auto": return
+        if not self._is_tty() or not self.can_prompt: return
+
+        try:
+            results, unconsumed = charwidth.calibrate(charwidth.DEFAULT_CALIBRATION_SEEDS, sys.stdin, sys.stdout)
+            charwidth.apply_calibration(results)
+            RNS.log(f"Calibrated printed widths for {len(results)} sequences", RNS.LOG_DEBUG)
+            if unconsumed: RNS.log(f"{len(unconsumed)} unconsumed bytes after width calibration", RNS.LOG_DEBUG)
+
+        except Exception as e:
+            RNS.log(f"Width calibration failed: {e}", RNS.LOG_WARNING)
 
     def clear_thinking(self) -> None:
         if not self._is_tty():

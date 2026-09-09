@@ -5,15 +5,7 @@ import re
 import shutil
 from typing import Optional, TextIO, List, Tuple
 
-from lc.vendor import wcwidth
-def display_width(text: str) -> int:
-    # Fast path for printable ASCII
-    if text.isascii() and text.isprintable(): return len(text)
-    total = 0
-    for ch in text:
-        w = wcwidth.wcwidth(ch)
-        total += w if w is not None and w > 0 else 0
-    return total
+from lc.charwidth import display_width, grapheme_clusters
 
 class MarkdownFormatter:
     # ANSI escape sequences
@@ -251,17 +243,23 @@ class MarkdownFormatter:
         
         return alignments
     
-    # Truncate text to fit within width, accounting for ANSI codes
+    # Truncate text to fit within width, accounting for
+    # ANSI codes, and keeping grapheme clusters intact
     def _truncate_cell(self, text: str, width: int) -> str:
         if self.visible_width(text) <= width: return text
-        
-        # Need to truncate - find byte position without breaking ANSI
+
         stripped = self.strip_ansi(text)
-        if len(stripped) <= width - 1: return text  # Shouldn't happen but safety check
-        
-        # Truncate stripped text and add ellipsis
-        truncated = stripped[:width - 1] + "…"
-        return truncated
+        target = width - 1  # Room for the ellipsis
+
+        taken = 0
+        result = []
+        for cluster in grapheme_clusters(stripped):
+            cluster_w = display_width(cluster)
+            if taken + cluster_w > target: break
+            result.append(cluster)
+            taken += cluster_w
+
+        return "".join(result) + "…"
     
     def _pad_cell(self, text: str, width: int, align: str) -> str:
         text = self._truncate_cell(text, width)

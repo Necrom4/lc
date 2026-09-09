@@ -65,19 +65,21 @@ class Config:
             if not data.get("logging",   {}).get("level",        None): data["logging"]["level"]                = 4
             if not data.get("session",   {}).get("lock_timeout", None): data["session"]["lock_timeout"]         = 10800
             
-            if not "global_history"  in data.get("session", {}): data["session"]["global_history"]  = True
-            if not "user_skills"     in data.get("loading", {}): data["loading"]["user_skills"]     = True
-            if not "user_tools"      in data.get("loading", {}): data["loading"]["user_tools"]      = True
-            if not "user_quirks"     in data.get("loading", {}): data["loading"]["user_quirks"]     = True
-            if not "project_skills"  in data.get("loading", {}): data["loading"]["project_skills"]  = False
-            if not "project_tools"   in data.get("loading", {}): data["loading"]["project_tools"]   = False
-            if not "show_reasoning"  in data.get("display", {}): data["display"]["show_reasoning"]  = False
-            if not "stream_output"   in data.get("display", {}): data["display"]["stream_output"]   = True
-            if not "render_markdown" in data.get("display", {}): data["display"]["render_markdown"] = True
-            if not "token_stats"     in data.get("display", {}): data["display"]["token_stats"]     = True
-            if not "tts"             in data.get("display", {}): data["display"]["tts"]             = False
-            if not "stt"             in data.get("display", {}): data["display"]["stt"]             = False
-            if not "player_backend"  in data.get("display", {}): data["display"]["player_backend"]  = "lxst"
+            if not "global_history"    in data.get("session", {}): data["session"]["global_history"]    = True
+            if not "user_skills"       in data.get("loading", {}): data["loading"]["user_skills"]       = True
+            if not "user_tools"        in data.get("loading", {}): data["loading"]["user_tools"]        = True
+            if not "user_quirks"       in data.get("loading", {}): data["loading"]["user_quirks"]       = True
+            if not "project_skills"    in data.get("loading", {}): data["loading"]["project_skills"]    = False
+            if not "project_tools"     in data.get("loading", {}): data["loading"]["project_tools"]     = False
+            if not "show_reasoning"    in data.get("display", {}): data["display"]["show_reasoning"]    = False
+            if not "stream_output"     in data.get("display", {}): data["display"]["stream_output"]     = True
+            if not "render_markdown"   in data.get("display", {}): data["display"]["render_markdown"]   = True
+            if not "token_stats"       in data.get("display", {}): data["display"]["token_stats"]       = True
+            if not "tts"               in data.get("display", {}): data["display"]["tts"]               = False
+            if not "stt"               in data.get("display", {}): data["display"]["stt"]               = False
+            if not "player_backend"    in data.get("display", {}): data["display"]["player_backend"]    = "lxst"
+            if not "width_calibration" in data.get("display", {}): data["display"]["width_calibration"] = "auto"
+            if not "ambiguous_width"   in data.get("display", {}): data["display"]["ambiguous_width"]   = "narrow"
 
             if not data["stdin"].get("max_text_bytes", {}):   data["stdin"]["max_text_bytes"]   = 16384
             if not data["stdin"].get("max_binary_bytes", {}): data["stdin"]["max_binary_bytes"] = 512
@@ -320,6 +322,8 @@ stream_output = boolean
 token_stats = boolean
 tts = boolean
 stt = boolean
+width_calibration = string
+ambiguous_width = string
 
 [stdin]
 max_text_bytes = integer
@@ -444,6 +448,16 @@ DEFAULT_CONFIG = """
   # You can use "lxst" or "mplayer" as the
   # audio playback engine.
   player_backend = lxst
+
+  # Calibrate printed character widths against
+  # the connected terminal using cursor position
+  # reports. Can be "off" or "auto". Corrects
+  # emoji and symbol width discrepancies.
+  width_calibration = auto
+
+  # Printed width of East Asian "Ambiguous"
+  # characters. Can be "narrow" or "wide".
+  ambiguous_width = narrow
 
 [stdin]
   # Truncation limits for piped data.
