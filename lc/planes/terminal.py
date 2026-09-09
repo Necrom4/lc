@@ -359,7 +359,7 @@ class TTYRenderer:
         self._guard_reasoning()
         self._guard_content()
 
-        truncate_for = ["Filesystem.write", "Filesystem.edit"]
+        truncate_for = ["Filesystem.write", "Filesystem.edit", "Filesystem.edit_lines"]
         self.write(f"{self.CYAN}▶ {tool_name}{self.RESET}", end="")
         if arguments:
             for key, value in arguments.items():
