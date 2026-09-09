@@ -161,8 +161,8 @@ def test_display_width_basics():
     assert display_width("abc") == 3
     assert display_width("") == 0
     assert display_width("✅") == 2          # Wide emoji
-    assert display_width("⚠️") == 1          # VS16 is zero-width
-    assert display_width("🧑‍💻") == 4        # ZWJ sequence, per codepoint
+    assert display_width("⚠️") == 2          # Emoji presentation sequence (VS16)
+    assert display_width("🧑‍💻") == 2        # ZWJ sequence composes to one glyph
     assert display_width("\n\r\t\x1b") == 0  # Control characters are zero-width
     assert display_width("a\nb") == 2        # Newline is not a column
 
