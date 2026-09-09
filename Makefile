@@ -27,6 +27,9 @@ documentation:
 manual:
 	make -C docs latexpdf
 
+test:
+	python -m pytest tests/
+
 build_spkg: remove_symlinks create_symlinks
 
 release: build_wheel

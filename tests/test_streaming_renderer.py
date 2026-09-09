@@ -37,14 +37,15 @@ LONG_TABLE = """| Symbol | Name | Category | Notes |
 | 🧑‍💻 | technologist | emoji ZWJ | Person at computer assembled from U+1F9D1 plus zero-width joiner U+200D plus U+1F4BB, a multi-codepoint sequence that may render as three separate glyphs in terminals |"""
 
 
-def make_renderer(term_width=85, stream=None):
+def make_renderer(term_width=85, stream=None, term_height=10**6):
     stream = stream if stream is not None else io.StringIO()
     renderer = StreamingMarkdownRenderer(MarkdownFormatter(), stream)
     renderer._term_width = term_width
-    # Freeze the terminal width: _write_provisional refreshes it from the
+    renderer._term_height = term_height
+    # Freeze the terminal size: _write_provisional refreshes it from the
     # environment when a provisional block starts, which would clobber the
-    # injected test width (and desync it from the emulator's width)
-    renderer._update_term_width = lambda: None
+    # injected test dimensions (and desync them from the emulator's width)
+    renderer._update_term_size = lambda: None
     return renderer, stream
 
 
@@ -80,6 +81,10 @@ class TinyTerminal:
         self.row = 0
         self.col = 0
         self.pending = False
+        self.transcript = []
+
+    def output(self):
+        return "".join(self.transcript)
 
     def _put(self, ch):
         w = max(0, display_width(ch))
@@ -100,6 +105,7 @@ class TinyTerminal:
                 del self.cells[(r, c)]
 
     def write(self, text):
+        self.transcript.append(text)
         i = 0
         while i < len(text):
             ch = text[i]
@@ -334,6 +340,73 @@ def test_code_block_after_table():
     assert "| Symbol | Name | Category | Notes |" not in screen
     assert "print('hi')" in screen
     assert "└" in screen
+
+
+##############################
+#####################################################
+# Provisional pause when tables exceed the screen   #
+#####################################################
+
+def test_tall_table_pauses_and_renders_completely():
+    tt = TinyTerminal(85)
+    r, _ = make_renderer(85, stream=tt, term_height=12)
+    feed(r, LONG_TABLE)   # No trailing newline
+    r.finalize()
+    out = tt.output()
+    assert "Receiving..." in out              # The pause spinner was shown
+    screen = tt.screen()
+    assert "Receiving" not in screen          # Spinner cleared by the flush
+    assert "| Symbol | Name | Category | Notes |" not in screen
+    assert "┌" in screen and "└" in screen
+    assert "technologist" in screen
+
+
+def test_pause_flush_offset_stays_within_screen():
+    height = 12
+    r, stream = make_renderer(85, term_height=height)
+    feed(r, LONG_TABLE)
+    r.finalize()
+    ups = re.findall(r"\x1b\[(\d+)A\r\x1b\[J", stream.getvalue())
+    assert ups
+    # The flush cursor-up must never exceed the screen: this is the
+    # invariant that keeps the block top reachable while streaming
+    assert int(ups[-1]) <= height - 1
+
+
+def test_short_table_does_not_pause():
+    r, stream = make_renderer(85, term_height=12)
+    feed(r, "| a | b |\n|---|---|\n| 1 | 2 |\n")
+    r.finalize()
+    assert "Receiving..." not in stream.getvalue()
+    assert "└" in tt_screen_of(stream)
+
+
+def tt_screen_of(stream):
+    # Re-render a captured byte stream through the emulator
+    tt = TinyTerminal(85)
+    tt.write(stream.getvalue())
+    return tt.screen()
+
+
+def test_non_table_echo_never_pauses():
+    r, stream = make_renderer(85, term_height=4)
+    feed(r, "x" * 300 + "\nplain\n")   # Echo wraps past the screen height
+    r.finalize()
+    # Only tables accumulate provisional output, so no pause may occur
+    assert "Receiving..." not in stream.getvalue()
+    assert "plain" in tt_screen_of(stream)
+
+
+def test_pause_then_table_break_mid_stream():
+    tt = TinyTerminal(85)
+    r, _ = make_renderer(85, stream=tt, term_height=12)
+    feed(r, LONG_TABLE + "\n\nAfter the table.\n")
+    r.finalize()
+    screen = tt.screen()
+    assert "After the table." in screen
+    assert "Receiving" not in screen
+    assert "└" in screen
+    assert "| Symbol | Name | Category | Notes |" not in screen
 
 
 ##############################
