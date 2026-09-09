@@ -64,7 +64,7 @@ class MarkdownFormatter:
     # ANSI escape sequence pattern (for stripping when calculating width)
     ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;]*m')
     
-    def __init__(self): pass
+    def __init__(self, table_mode: str = "full"): self.table_mode = table_mode
     
     def strip_ansi(self, text: str) -> str: return self.ANSI_ESCAPE_RE.sub('', text)
     
@@ -277,10 +277,6 @@ class MarkdownFormatter:
         else: return text + " " * padding                 # Align left
     
     def format_table(self, rows: List[str]) -> List[str]:
-        """
-        Format a complete table. rows includes header and separator.
-        Returns list of formatted lines.
-        """
         if len(rows) < 2: return rows  # Not enough for a table
         
         # Parse header and separator
@@ -300,6 +296,43 @@ class MarkdownFormatter:
             cells = cells[:len(header_cells)]
             data_rows.append(cells)
         
+        # Determine the column layout for the available terminal width
+        col_widths = self._table_layout(header_cells, data_rows)
+        num_cols = len(header_cells)
+        
+        # Build formatted table
+        result = []
+        
+        # Top border
+        result.append(self._table_border(col_widths, self.TABLE_TL, self.TABLE_TM, self.TABLE_TR))
+        
+        # Header row
+        header_line = f"{self.DIM}{self.TABLE_V}{self.RESET}"
+        for i, cell in enumerate(header_cells):
+            formatted = self._format_inline(cell)
+            padded = self._pad_cell(formatted, col_widths[i], 'left')
+            header_line += f" {padded} {self.DIM}{self.TABLE_V}{self.RESET}"
+        
+        result.append(header_line)
+        
+        # Separator row
+        result.append(self._table_separator(col_widths, alignments))
+        
+        # Data rows
+        for row in data_rows:
+            row_line = f"{self.DIM}{self.TABLE_V}{self.RESET}"
+            for i, cell in enumerate(row):
+                formatted = self._format_inline(cell)
+                padded = self._pad_cell(formatted, col_widths[i], alignments[i])
+                row_line += f" {padded} {self.DIM}{self.TABLE_V}{self.RESET}"
+            result.append(row_line)
+        
+        # Bottom border
+        result.append(self._table_border(col_widths, self.TABLE_BL, self.TABLE_BM, self.TABLE_BR))
+        
+        return result
+
+    def _table_layout(self, header_cells: List[str], data_rows: List[List[str]]) -> List[int]:
         # Calculate column widths based on content
         num_cols = len(header_cells)
         col_widths = [0] * num_cols
@@ -335,28 +368,18 @@ class MarkdownFormatter:
                 col_widths[i] -= reduction
                 excess -= reduction
         
-        # Build formatted table
-        result = []
-        
-        # Top border
-        border = self.TABLE_TL
+        return col_widths
+
+    def _table_border(self, col_widths: List[int], left: str, mid: str, right: str) -> str:
+        border = f"{self.DIM}{left}"
         for i, w in enumerate(col_widths):
             border += self.TABLE_H * (w + 2)
-            if i < len(col_widths) - 1: border += self.TABLE_TM
-            else: border += self.TABLE_TR
+            if i < len(col_widths) - 1: border += mid
+            else: border += right
         
-        result.append(f"{self.DIM}{border}{self.RESET}")
-        
-        # Header row
-        header_line = f"{self.DIM}{self.TABLE_V}{self.RESET}"
-        for i, cell in enumerate(header_cells):
-            formatted = self._format_inline(cell)
-            padded = self._pad_cell(formatted, col_widths[i], 'left')
-            header_line += f" {padded} {self.DIM}{self.TABLE_V}{self.RESET}"
-        
-        result.append(header_line)
-        
-        # Separator row
+        return border + self.RESET
+    
+    def _table_separator(self, col_widths: List[int], alignments: List[str]) -> str:
         sep_line = self.DIM + self.TABLE_ML
         for i, w in enumerate(col_widths):
             # w is the content width, we have 2 padding spaces (1 on each side)
@@ -375,29 +398,181 @@ class MarkdownFormatter:
             if i < len(col_widths) - 1: sep_line += self.TABLE_MM
             else: sep_line += self.TABLE_MR + self.RESET
         
-        result.append(sep_line)
+        return sep_line
+    
+    def _pad_cell_full(self, line: str, width: int, align: str) -> str:
+        line_width = self.visible_width(line)
+        padding = width - line_width
         
-        # Data rows
-        for row in data_rows:
+        if align == 'right': return " " * padding + line    # Align right
+        elif align == 'center':                             # Align center
+            left = padding // 2
+            right = padding - left
+            return " " * left + line + " " * right
+        else: return line + " " * padding                   # Align left
+    
+    def _wrap_cell(self, text: str, width: int) -> List[str]:
+        if self.visible_width(text) <= width:
+            return [text]
+        
+        # Tokenize the formatted content into grapheme clusters and ANSI
+        # escape sequences. Escapes carry zero width but affect styling.
+        tokens = []
+        i, n = 0, len(text)
+        while i < n:
+            if text[i] == '\x1b':
+                match = self.ANSI_ESCAPE_RE.match(text, i)
+                if match:
+                    tokens.append(("esc", match.group(0)))
+                    i = match.end()
+                    continue
+                # Defensive: unrecognised escape, treat as a zero-width char
+                tokens.append(("ch", "\x1b", 0))
+                i += 1
+            else:
+                cluster = next(iter(grapheme_clusters(text[i:])))
+                tokens.append(("ch", cluster, display_width(cluster)))
+                i += len(cluster)
+        
+        lines = []
+        cur = []                 # Tokens on the current physical line
+        cur_w = 0                # Visible width of the current line
+        last_space = None        # Index into cur of the last breakable space
+        
+        def flush(up_to: int) -> None:
+            nonlocal cur, cur_w, last_space
+            emit, rest = cur[:up_to], cur[up_to:]
+            
+            # Determine the styles that were open at the break point, so
+            # the emitted line can be cleanly reset and the continuation
+            # re-opened with the same styling.
+            open_at_end = []
+            for t in emit:
+                if t[0] == "esc":
+                    if t[1] == self.RESET: open_at_end = []
+                    else:                  open_at_end.append(t[1])
+            
+            body = list(emit)
+            if open_at_end:
+                body.append(("esc", self.RESET))
+            lines.append(body)
+            
+            # Continuation: drop the break space, re-open active styles
+            if rest and rest[0][0] == "ch" and rest[0][1].isspace():
+                rest = rest[1:]
+            if rest:
+                rest = [("esc", s) for s in open_at_end] + rest
+            
+            cur = rest
+            cur_w = sum(t[2] for t in cur if t[0] == "ch")
+            last_space = None
+            for idx, t in enumerate(cur):
+                if t[0] == "ch" and t[1].isspace():
+                    last_space = idx
+        
+        for t in tokens:
+            if t[0] == "esc":
+                cur.append(t)
+                continue
+            
+            if cur_w + t[2] > width and cur_w > 0:
+                if last_space is not None: flush(last_space)   # drop the break space
+                else:                      flush(len(cur))
+            
+            cur.append(t)
+            cur_w += t[2]
+            if t[1].isspace():
+                last_space = len(cur) - 1
+        
+        if cur:
+            # Drop trailing whitespace from the final line
+            while cur and cur[-1][0] == "ch" and cur[-1][1].isspace():
+                cur.pop()
+            lines.append(cur)
+        
+        return ["".join(t[1] for t in line_tokens) for line_tokens in lines]
+
+    def _format_table_full_row(self, wrapped_cells: List[List[str]], col_widths: List[int], alignments: List[str], space: bool) -> List[str]:
+        height = max(len(cell_lines) for cell_lines in wrapped_cells)
+        lines = []
+        spacing = 1 if space else 0
+        for line_idx in range(height+spacing):
             row_line = f"{self.DIM}{self.TABLE_V}{self.RESET}"
+            for i, cell_lines in enumerate(wrapped_cells):
+                segment = cell_lines[line_idx] if line_idx < len(cell_lines) else ""
+                padded = self._pad_cell_full(segment, col_widths[i], alignments[i])
+                row_line += f" {padded} {self.DIM}{self.TABLE_V}{self.RESET}"
+            lines.append(row_line)
+        
+        return lines
+    
+    def format_table_full(self, rows: List[str]) -> List[str]:
+        if len(rows) < 2: return rows  # Not enough for a table
+        
+        # Parse header and separator
+        header_cells = self.parse_table_row(rows[0])
+        alignments = self.parse_table_alignments(rows[1])
+        
+        # Ensure alignment count matches header cells
+        while len(alignments) < len(header_cells): alignments.append('left')
+        alignments = alignments[:len(header_cells)]
+        
+        # Parse data rows
+        data_rows = []
+        for i in range(2, len(rows)):
+            cells = self.parse_table_row(rows[i])
+            # Ensure cell count matches header
+            while len(cells) < len(header_cells): cells.append("")
+            cells = cells[:len(header_cells)]
+            data_rows.append(cells)
+        
+        # Determine the column layout for the available terminal width
+        col_widths = self._table_layout(header_cells, data_rows)
+        num_cols = len(header_cells)
+        
+        # Wrap every cell to its column width up front, keeping the
+        # formatted (ANSI-styled) content intact across wraps
+        all_rows = [header_cells] + data_rows
+        wrapped = []
+        for row in all_rows:
+            wrapped_row = []
             for i, cell in enumerate(row):
                 formatted = self._format_inline(cell)
-                padded = self._pad_cell(formatted, col_widths[i], alignments[i])
-                row_line += f" {padded} {self.DIM}{self.TABLE_V}{self.RESET}"
-            result.append(row_line)
+                wrapped_row.append(self._wrap_cell(formatted, col_widths[i]))
+            wrapped.append(wrapped_row)
+        
+        # Build formatted table
+        result = []
+        
+        # Top border
+        result.append(self._table_border(col_widths, self.TABLE_TL, self.TABLE_TM, self.TABLE_TR))
+        
+        # Header row
+        result.extend(self._format_table_full_row(wrapped[0], col_widths, ['left'] * num_cols, False))
+        
+        # Separator row
+        result.append(self._table_separator(col_widths, alignments))
+
+        any_wrapped = False
+        for r in range(1, len(wrapped)):
+            if any(len(col) > 1 for col in wrapped[r]): any_wrapped = True
+        
+        # Data rows
+        for i in range(1, len(wrapped)):
+            last = i == len(wrapped)-1
+            space = not last and any_wrapped
+            result.extend(self._format_table_full_row(wrapped[i], col_widths, alignments, space))
         
         # Bottom border
-        border = self.DIM + self.TABLE_BL
-        for i, w in enumerate(col_widths):
-            border += self.TABLE_H * (w + 2)
-            if i < len(col_widths) - 1: border += self.TABLE_BM
-            else: border += self.TABLE_BR
-        
-        border += self.RESET
-        result.append(border)
+        result.append(self._table_border(col_widths, self.TABLE_BL, self.TABLE_BM, self.TABLE_BR))
         
         return result
     
+    # Dispatch to the configured table renderer
+    def render_table(self, rows: List[str]) -> List[str]:
+        if self.table_mode == "full": return self.format_table_full(rows)
+        else:                         return self.format_table(rows)
+
     def format_block(self, text: str) -> str:
         lines = text.split('\n')
         result_lines = []
@@ -414,7 +589,7 @@ class MarkdownFormatter:
             
             # Check if we have a valid table (at least header + separator)
             if len(table_buffer) >= 2 and self.is_table_separator(table_buffer[1]):
-                result_lines.extend(self.format_table(table_buffer))
+                result_lines.extend(self.render_table(table_buffer))
             
             # Not a real table, just output buffered lines
             else:
@@ -702,7 +877,7 @@ class StreamingMarkdownRenderer:
         self.stream.flush()
 
         # Output formatted table
-        formatted_lines = self.formatter.format_table(self.table_buffer)
+        formatted_lines = self.formatter.render_table(self.table_buffer)
         for fl in formatted_lines:
             self._write_formatted(fl)
             self.stream.write('\n')

@@ -80,6 +80,7 @@ class Config:
             if not "player_backend"    in data.get("display", {}): data["display"]["player_backend"]    = "lxst"
             if not "width_calibration" in data.get("display", {}): data["display"]["width_calibration"] = "auto"
             if not "ambiguous_width"   in data.get("display", {}): data["display"]["ambiguous_width"]   = "narrow"
+            if not "table_mode"        in data.get("display", {}): data["display"]["table_mode"]        = "full"
 
             if not data["stdin"].get("max_text_bytes", {}):   data["stdin"]["max_text_bytes"]   = 16384
             if not data["stdin"].get("max_binary_bytes", {}): data["stdin"]["max_binary_bytes"] = 512
@@ -324,6 +325,7 @@ tts = boolean
 stt = boolean
 width_calibration = string
 ambiguous_width = string
+table_mode = string
 
 [stdin]
 max_text_bytes = integer
@@ -444,6 +446,10 @@ DEFAULT_CONFIG = """
   token_stats = yes
   tts = no
   stt = no
+
+  # Table rendering mode. You have the
+  # choice between "truncate" and "full".
+  table_mode = full
 
   # You can use "lxst" or "mplayer" as the
   # audio playback engine.

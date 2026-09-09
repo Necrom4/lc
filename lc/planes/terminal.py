@@ -83,7 +83,7 @@ class TTYRenderer:
         self.output_trail = "" if self.session._is_interactive else "\n"
         
         if self._render_markdown:
-            self._md_formatter = MarkdownFormatter()
+            self._md_formatter = MarkdownFormatter(table_mode=session.config.display.get("table_mode", "full"))
             self._md_streamer = StreamingMarkdownRenderer(self._md_formatter, self.stream)
     
     def _is_tty(self) -> bool: return self.mode == "tty"
