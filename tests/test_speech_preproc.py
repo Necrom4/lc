@@ -7,6 +7,38 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from lc.planes import TTYRenderer
 from lc.rendering.speech import StreamingSpeechPreprocessor
 
+
+def test_speech_standalone_image_line():
+    p = StreamingSpeechPreprocessor()
+    out = p.feed("![Sales chart](plots/q3.png)\n")
+    out += p.finalize()
+    assert "![" not in out and "(" not in out
+    assert "Sales chart" in out and "Image" in out
+
+
+def test_speech_inline_image_tag_reduces_to_alt():
+    p = StreamingSpeechPreprocessor()
+    out = p.feed("See the ![pipeline diagram](docs/p.png) above.\n")
+    out += p.finalize()
+    assert "![" not in out and "docs/p.png" not in out
+    assert "pipeline diagram" in out
+
+
+def test_speech_image_without_alt():
+    p = StreamingSpeechPreprocessor()
+    out = p.feed("![](assets/logo.png)\n")
+    out += p.finalize()
+    assert "![" not in out and "assets" not in out
+    assert "Image" in out
+
+
+def test_speech_image_in_code_block_skipped():
+    p = StreamingSpeechPreprocessor()
+    out = p.feed("```\n![example](inline.png)\n```\n")
+    out += p.finalize()
+    assert "example" not in out and "inline.png" not in out
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         exit(1)

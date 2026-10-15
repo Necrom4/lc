@@ -430,3 +430,143 @@ def test_non_table_pipe_line_at_end_of_output():
     r.finalize()
     screen = tt.screen()
     assert screen.count("a | b") == 1
+
+
+##############################
+# Image blocks (KGP output)  #
+##############################
+
+class ImageTerminal(TinyTerminal):
+    # TinyTerminal plus zero-width consumption of graphics APC sequences,
+    # as an emulator with graphics support would render them
+    def write(self, text):
+        super().write(re.sub(r"\x1b_G[^\x1b]*\x1b\\", "", text))
+
+
+class StubEmitter:
+    # Deterministic emitter stand-in: a graphics marker plus the exact
+    # cursor advance a real placement would be followed by
+    BLOB = "\x1b_Ga=T,f=100,c=6,r=2,C=1,q=2;U1RVQg==\x1b\\"
+
+    def __init__(self, rows=2, left_pad=3):
+        self.rows = rows
+        self.left_pad = left_pad
+        self.calls = []
+
+    def emission(self, ref, alt, term_cols):
+        self.calls.append((ref, alt, term_cols))
+        return " " * self.left_pad + self.BLOB + "\r" + "\n" * self.rows
+
+
+def make_image_renderer(rows=2, width=85, term_height=10**6, with_emitter=True):
+    formatter = MarkdownFormatter()
+    emitter = StubEmitter(rows=rows) if with_emitter else None
+    formatter.image_emitter = emitter
+    stream = ImageTerminal(width)
+    renderer = StreamingMarkdownRenderer(formatter, stream)
+    renderer._term_width = width
+    renderer._term_height = term_height
+    renderer._update_term_size = lambda: None
+    return renderer, stream, emitter
+
+
+def test_image_line_replaced_by_placement():
+    r, tt, emitter = make_image_renderer(rows=2)
+    feed(r, "Before\n\n![tag label](x.png)\n\nAfter\n")
+    r.finalize()
+    screen = tt.screen()
+    lines = screen.split("\n")
+    assert "![" not in screen and "tag label" not in screen
+    assert lines[0] == "Before" and lines[-1] == "After"
+    # Before, blank, two placement rows, blank, After
+    assert len(lines) == 6, lines
+    assert emitter.calls == [("x.png", "tag label", 85)]
+
+
+def test_image_emission_not_followed_by_extra_newline():
+    # The emission is self-contained: the renderer must add no line
+    # terminator of its own, or the cursor advance would overshoot
+    r, stream, emitter = make_image_renderer(rows=3)
+    sink = []
+    original = r._write_formatted
+    def spy(text):
+        sink.append(text)
+        original(text)
+    r._write_formatted = spy
+    feed(r, "![x](p.png)\n")
+    r.finalize()
+    image_writes = [s for s in sink if StubEmitter.BLOB in s]
+    assert len(image_writes) == 1
+    assert image_writes[0].endswith("\r\n\n\n")
+
+
+def test_image_line_breaks_pending_table():
+    r, tt, _ = make_image_renderer()
+    feed(r, "| a | b |\n|---|---|\n| 1 | 2 |\n![img](p.png)\ntail\n")
+    r.finalize()
+    screen = tt.screen()
+    assert "┌" in screen and "tail" in screen and "![" not in screen
+
+
+def test_image_line_breaks_fake_table():
+    # A pending non-table pipe line must be dumped formatted exactly once
+    # before the image renders
+    r, tt, _ = make_image_renderer()
+    feed(r, "a | b\n![x](p.png)\n")
+    r.finalize()
+    screen = tt.screen()
+    assert screen.count("a | b") == 1
+    assert "![" not in screen
+
+
+def test_image_inside_code_fence_not_rendered():
+    r, tt, emitter = make_image_renderer()
+    feed(r, "```\n![no](p.png)\n```\n")
+    r.finalize()
+    screen = tt.screen()
+    assert "![no](p.png)" in screen        # stays visible code content
+    assert emitter.calls == []
+
+
+def test_inline_image_tag_degrades_to_glyph():
+    r, tt, emitter = make_image_renderer()
+    feed(r, "Text with ![inline art](p.png) inside\n")
+    r.finalize()
+    screen = tt.screen()
+    assert "⧉ inline art" in screen and "Text with" in screen and "inside" in screen
+    assert "![" not in screen
+    assert emitter.calls == []
+
+
+def test_image_line_without_emitter_renders_placeholder():
+    r, tt, _ = make_image_renderer(with_emitter=False)
+    feed(r, "![gone](p.png)\n")
+    r.finalize()
+    screen = tt.screen()
+    assert "⧉" in screen and "gone" in screen and "![" not in screen
+
+
+def test_unterminated_image_line_rendered_on_finalize():
+    # The image line arrives without a trailing newline at end of stream
+    r, tt, emitter = make_image_renderer()
+    feed(r, "lead\n![last](p.png)")
+    r.finalize()
+    screen = tt.screen()
+    assert "![" not in screen and "lead" in screen
+    assert emitter.calls == [("p.png", "last", 85)]
+
+
+def test_multiple_images_on_one_line():
+    r, tt, emitter = make_image_renderer(rows=1)
+    feed(r, "![a](one.png) ![b](two.png)\n")
+    r.finalize()
+    assert "![" not in tt.screen()
+    assert emitter.calls == [("one.png", "a", 85), ("two.png", "b", 85)]
+
+
+def test_image_then_table_renders_both():
+    r, tt, _ = make_image_renderer()
+    feed(r, "![img](p.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")
+    r.finalize()
+    screen = tt.screen()
+    assert "┌" in screen and "└" in screen and "![" not in screen
