@@ -721,6 +721,18 @@ def data_path(filename: str) -> Path:
     pkg = __package__ if __package__ else 'lc'
     return importlib_resources.files(pkg).joinpath('data', filename)
 
+def standalone_formatter(base_dir: Optional[Path] = None):
+    from .rendering.markdown import MarkdownFormatter
+    formatter = MarkdownFormatter()
+    if sys.stdout.isatty():
+        try:
+            from .rendering import kgp
+            from .rendering.images import ImageEmitter
+            if kgp.probe():
+                formatter.image_emitter = ImageEmitter(working_dir=base_dir if base_dir else Path.cwd())
+        except Exception: pass
+    return formatter
+
 def speak(config: Config, source: str, model_override: Optional[str] = None) -> int:
     try:
         if source == "-":
@@ -778,8 +790,7 @@ def main() -> int:
 
         if args.readme or args.guide or args.changelog:
             def passthrough(text): return text
-            from .rendering.markdown import MarkdownFormatter
-            md_formatter = MarkdownFormatter()
+            md_formatter = standalone_formatter()
             fmt = md_formatter.format_block if sys.stdout.isatty() else passthrough
 
         if args.readme:
@@ -823,8 +834,11 @@ def main() -> int:
                 if sys.stdout.isatty(): print("No text to render.", file=sys.stderr)
                 return 1
 
-            from .rendering.markdown import MarkdownFormatter
-            print(MarkdownFormatter().format_block(text).rstrip().lstrip())
+            # Local image refs resolve against the document's directory,
+            # not the invocation directory; stdin has no base and falls
+            # back to the working directory
+            base_dir = path.parent if args.render != "-" else None
+            print(standalone_formatter(base_dir).format_block(text).rstrip().lstrip())
             return 0
 
     except Exception as e:

@@ -184,6 +184,43 @@ def test_placeholder_falls_back_to_basename():
         teardown()
 
 
+def test_standalone_document_relative_resolution():
+    # The -D path must resolve local refs against the document's parent
+    # directory, not the invocation directory (CommonMark base-URI rule)
+    import sys as _sys
+    from unittest.mock import patch
+    from lc import cli
+
+    class TtyStdout:
+        def isatty(self): return True
+        def write(self, s): pass
+        def flush(self): pass
+
+    kgp.reset_caches()
+    kgp.force_support(status=True, cell_size=(10, 20))
+    try:
+        doc_dir = tempfile.mkdtemp()
+        elsewhere = tempfile.mkdtemp()
+        with open(os.path.join(doc_dir, "t.png"), "wb") as fh:
+            fh.write(make_png(40, 20))
+
+        cwd = os.getcwd()
+        os.chdir(elsewhere)
+        try:
+            with patch.object(_sys, "stdout", TtyStdout()):
+                # With the document base: placement
+                out = cli.standalone_formatter(base_dir=doc_dir).format_block("![x](t.png)\n")
+                assert "\x1b_Ga=T" in out
+
+                # Without a base, resolution falls back to cwd: degraded
+                out = cli.standalone_formatter(base_dir=None).format_block("![x](t.png)\n")
+                assert "\x1b_G" not in out and "⧉" in out
+        finally:
+            os.chdir(cwd)
+    finally:
+        teardown()
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for t in tests:

@@ -29,7 +29,7 @@ def test_speech_image_without_alt():
     out = p.feed("![](assets/logo.png)\n")
     out += p.finalize()
     assert "![" not in out and "assets" not in out
-    assert "Image" in out
+    assert "(see image)" in out
 
 
 def test_speech_image_in_code_block_skipped():
