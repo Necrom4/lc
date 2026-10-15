@@ -61,12 +61,14 @@ def test_width_clamp_aspect_preserved():
 
 
 def test_tall_images_are_not_clamped():
-    # 20x2000 px with 10x20 cells: 2 columns, 100 rows, all rendered
+    # 20x2000 px with 10x20 cells: 2 columns, 100 rows, all rendered.
+    # The placement occupies the first row, so the cursor advance is
+    # rows-1 newlines
     em, tmp = setup_emitter((10, 20), png_size=(20, 2000))
     try:
         blob = em.emission("t.png", "tall", 80)
         assert "c=2," in blob and ",r=100," in blob
-        assert blob.endswith("\r" + "\n" * 100)
+        assert blob.endswith("\r" + "\n" * 99)
     finally:
         teardown()
 
