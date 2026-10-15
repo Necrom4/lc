@@ -8,7 +8,7 @@ import shutil
 from typing import Optional, TextIO, List, Tuple
 
 from lc.charwidth import display_width, grapheme_clusters
-from lc.rendering.util import SPINNER_FRAMES, SYSTEM_ICON, THINKING_ICON
+from lc.rendering.util import SPINNER_FRAMES, SYSTEM_ICON, THINKING_ICON, IMAGE_ICON
 
 class MarkdownFormatter:
     # ANSI escape sequences
@@ -60,11 +60,19 @@ class MarkdownFormatter:
     BOLD_RE = re.compile(r'\*\*(.+?)\*\*|__(.+?)__')
     ITALIC_RE = re.compile(r'\*(.+?)\*|_(.+?)_')
     STRIKE_RE = re.compile(r'~~(.+?)~~')
-    
+
+    # Image tags, with optional title, plain or angle-bracketed refs. A
+    # "block" line consists of one or more image tags and nothing but
+    # whitespace between and around them.
+    IMAGE_TAG_RE = re.compile(r'!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)')
+    IMAGE_BLOCK_RE = re.compile(r'^\s*(?:!\[[^\]]*\]\(\s*(?:<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\s*\)\s*)+$')
+
     # ANSI escape sequence pattern (for stripping when calculating width)
     ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;]*m')
-    
-    def __init__(self, table_mode: str = "full"): self.table_mode = table_mode
+
+    def __init__(self, table_mode: str = "full"):
+        self.table_mode = table_mode
+        self.image_emitter = None   # ImageEmitter capability object, or None
     
     def strip_ansi(self, text: str) -> str: return self.ANSI_ESCAPE_RE.sub('', text)
     
@@ -99,6 +107,15 @@ class MarkdownFormatter:
         
         text = self.INLINE_CODE_RE.sub(extract_code, text)
         
+        # Extract image tags with placeholders, so that alt text is not
+        # mangled by emphasis processing, then render them with a glyph
+        images = []
+        def extract_image(match):
+            images.append((match.group(1), match.group(2) or match.group(3)))
+            return f"\x01{len(images)-1}\x01"
+        
+        text = self.IMAGE_TAG_RE.sub(extract_image, text)
+        
         # Apply other inline formatting
         text = self.BOLD_RE.sub(self._bold_sub, text)
         text = self.ITALIC_RE.sub(self._italic_sub, text)
@@ -111,6 +128,11 @@ class MarkdownFormatter:
             return f"{self.CODE_BG}{self.CODE_FG}{content}{self.RESET}"
         
         text = re.sub(r'\x00(\d+)\x00', restore_code, text)
+        
+        # Restore image tags with their placeholder rendering
+        text = re.sub(r'\x01(\d+)\x01',
+                      lambda m: self.image_placeholder(*images[int(m.group(1))]),
+                      text)
         return text
     
     def _inline_code_sub(self, match: re.Match) -> str:
@@ -151,6 +173,33 @@ class MarkdownFormatter:
         margin = 10; padding = " " * (margin//2)
         rule = self.RULE_CHAR * (full_width-margin)
         return f"{self.DIM}{padding}{rule}{self.RESET}"
+
+    # Image methods
+
+    # Check if a line consists solely of markdown image tags, and if so,
+    # return the list of (alt, ref) tag pairs. Returns None otherwise.
+    def parse_image_line(self, line: str) -> Optional[List[Tuple[str, str]]]:
+        if "![" not in line: return None
+        if not self.IMAGE_BLOCK_RE.match(line): return None
+        return [(alt, angle or plain) for alt, angle, plain in self.IMAGE_TAG_RE.findall(line)]
+
+    # Degraded inline rendering of an image tag: a dim glyph plus the alt
+    # text or, failing that, the raw reference
+    def image_placeholder(self, alt: str, ref: str = "") -> str:
+        label = (alt or "").strip() or (ref or "")
+        if label: return f"{self.DIM}{IMAGE_ICON}{self.RESET} {label}"
+        else:     return f"{self.DIM}{IMAGE_ICON}{self.RESET}"
+
+    # Render a parsed image line as terminal output: one self-contained,
+    # newline-terminated emission per tag. With no image emitter attached,
+    # degrades to placeholder lines. Never raises.
+    def render_image_block(self, tags: List[Tuple[str, str]], term_cols: Optional[int] = None) -> str:
+        if term_cols is None: term_cols = self._get_terminal_width()
+        out = []
+        for alt, ref in tags:
+            if self.image_emitter is not None: out.append(self.image_emitter.emission(ref, alt, term_cols))
+            else:                              out.append(self.image_placeholder(alt, ref) + "\n")
+        return "".join(out)
     
     def _format_codeblock_line(self, line: str, fence_indent: str, simple: bool = True) -> str:
         if simple: return f"{self.DIM}{self.CODE_FG}{line}{self.RESET}"
@@ -621,8 +670,15 @@ class MarkdownFormatter:
                     result_lines.append(formatted)
 
                 else:
+                    # Check for standalone image block
+                    image_tags = self.parse_image_line(line)
+                    if image_tags is not None:
+                        # The image line breaks any pending table
+                        if in_table: flush_table_buffer()
+                        result_lines.append(self.render_image_block(image_tags))
+
                     # Check for table
-                    if self.is_table_row(line):
+                    elif self.is_table_row(line):
                         if not in_table:
                             in_table = True
                             table_buffer = [line]
@@ -790,6 +846,33 @@ class StreamingMarkdownRenderer:
             self.line_buffer = ""
             self.stream.write('\n')
             self.stream.flush()
+            return
+
+        # Check for standalone image block
+        image_tags = self.formatter.parse_image_line(line)
+        if image_tags is not None:
+            # The image line breaks any pending table
+            if self.in_table:
+                if len(self.table_buffer) >= 2 and self.formatter.is_table_separator(self.table_buffer[1]):
+                    self._flush_table()
+
+                else:
+                    # Not a real table - clear its raw echo and dump buffered lines
+                    self._clear_provisional()
+                    for bl in self.table_buffer:
+                        formatted = self.formatter.format_line(bl)
+                        self._write_formatted(formatted)
+                        self.stream.write('\n')
+                        self.stream.flush()
+
+                    self.in_table = False
+                    self.table_buffer = []
+
+            # The image emission is self-contained and newline-terminated:
+            # it leaves the cursor at column zero below the placement
+            self._clear_provisional()
+            self._write_formatted(self.formatter.render_image_block(image_tags, self._term_width))
+            self.line_buffer = ""
             return
 
         # Check for table handling

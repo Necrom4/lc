@@ -188,6 +188,13 @@ class StreamingSpeechPreprocessor:
                 emitted.append("(see this table)")
             return emitted
 
+        # Standalone image lines
+        if re.fullmatch(r'(?:!\[[^\]]*\]\(\s*[^\s)]+(?:\s+"[^"]*")?\s*\)\s*)+', stripped):
+            emitted.extend(self._emit_paragraph())
+            alts = [a.strip() for a in re.findall(r'!\[([^\]]*)\]\([^)]+\)', stripped) if a.strip()]
+            emitted.append("Image: " + ", ".join(alts) if alts else "(see image)")
+            return emitted
+
         # Structural breaks: headers and list items
         if stripped.startswith('#') or re.match(r'^\s*(?:[-*+]|\d+\.)\s+', stripped):
             emitted.extend(self._emit_paragraph())
@@ -296,6 +303,11 @@ class StreamingSpeechPreprocessor:
         # Inline math suppression (must precede markdown stripping, so that
         # operators inside math expressions are not consumed by formatting)
         text = StreamingSpeechPreprocessor._suppress_inline_math(text)
+
+        # Images (before links, so the leading ! is not orphaned)
+        text = re.sub(r'!\[([^\]]*)\]\([^)]+\)',
+                      lambda m: f"{m.group(1).strip()} image" if m.group(1).strip() else "(see image)",
+                      text)
 
         # Links
         text = re.sub(r'\[([^\]]+)\]\([^)]+\)', '(link in text)', text)

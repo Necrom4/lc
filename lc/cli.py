@@ -873,6 +873,7 @@ def main() -> int:
                                            session_name=args.name, rebuild_system_prompt=args.rebuild, model_override=args.model)
         
         session.control_plane = TTYRenderer(session=session, render_markdown=not args.no_markdown)
+        session.control_plane.probe_display()
 
         if command:
             result = session.execute(command, gate_level=args.gate, stdin_context=stdin_context)

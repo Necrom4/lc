@@ -14,6 +14,8 @@ import subprocess
 
 from typing import Optional, Dict, Any, List
 from lc import charwidth
+from lc.rendering import kgp
+from lc.rendering.images import ImageEmitter
 from lc.rendering.markdown import MarkdownFormatter, StreamingMarkdownRenderer
 from lc.rendering.speech import StreamingSpeechPreprocessor, ABBREVS
 from lc.rendering.util import GATE_DESCRIPTIONS, SPINNER_FRAMES, SYSTEM_ICON, THINKING_ICON, DONE_THINKING_ICON
@@ -59,6 +61,12 @@ class TTYRenderer:
         # Printed character width policy for terminal rendering
         self._width_calibration = session.config.display.get("width_calibration", "auto")
         charwidth.configure(ambiguous_width=session.config.display.get("ambiguous_width", "narrow"))
+
+        # Image output policy for the markdown renderers. Actual emission
+        # is enabled by probe_display(), once per invocation, if the
+        # terminal speaks the Kitty graphics protocol.
+        self._image_mode = session.config.display.get("images", "auto")
+        self._image_size_limit = session.config.display.get("image_size_limit", 8)
 
         if self._tts: self._init_speech()
 
@@ -891,6 +899,22 @@ class TTYRenderer:
 
         except Exception as e:
             RNS.log(f"Width calibration failed: {e}", RNS.LOG_WARNING)
+
+    def probe_display(self) -> None:
+        if not self._is_tty() or not self._render_markdown: return
+        if self._image_mode == "off" or self._md_formatter is None: return
+
+        try:
+            supported = kgp.probe()
+            if self._image_mode == "on": supported = True
+
+            if supported:
+                self._md_formatter.image_emitter = ImageEmitter(working_dir=self.session.working_dir,
+                                                                source_limit_mb=self._image_size_limit)
+                RNS.log("Kitty graphics protocol supported, image output enabled", RNS.LOG_DEBUG)
+
+        except Exception as e:
+            RNS.log(f"Display capability probe failed: {e}", RNS.LOG_WARNING)
 
     def clear_thinking(self) -> None:
         if not self._is_tty():

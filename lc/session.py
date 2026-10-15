@@ -708,6 +708,9 @@ class Session:
         # the probe line is the first thing on screen
         self.control_plane.calibrate_widths()
 
+        # Probe graphics capability and cell metrics
+        self.control_plane.probe_display()
+
         if self._is_resumed: self._display_resume_context()
         self._is_interactive = True
 

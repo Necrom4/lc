@@ -81,6 +81,8 @@ class Config:
             if not "width_calibration" in data.get("display", {}): data["display"]["width_calibration"] = "auto"
             if not "ambiguous_width"   in data.get("display", {}): data["display"]["ambiguous_width"]   = "narrow"
             if not "table_mode"        in data.get("display", {}): data["display"]["table_mode"]        = "full"
+            if not "images"            in data.get("display", {}): data["display"]["images"]            = "auto"
+            if not "image_size_limit"  in data.get("display", {}): data["display"]["image_size_limit"]  = 8
 
             if not data["stdin"].get("max_text_bytes", {}):   data["stdin"]["max_text_bytes"]   = 16384
             if not data["stdin"].get("max_binary_bytes", {}): data["stdin"]["max_binary_bytes"] = 512
@@ -326,6 +328,8 @@ stt = boolean
 width_calibration = string
 ambiguous_width = string
 table_mode = string
+images = string
+image_size_limit = integer
 
 [stdin]
 max_text_bytes = integer
@@ -450,6 +454,16 @@ DEFAULT_CONFIG = """
   # Table rendering mode. You have the
   # choice between "truncate" and "full".
   table_mode = full
+
+  # Display markdown images as actual images
+  # in terminals that support the Kitty
+  # graphics protocol. "auto" probes the
+  # terminal, "on" forces output without
+  # probing, "off" renders placeholders.
+  images = auto
+
+  # Maximum image source file size, in MiB
+  image_size_limit = 8
 
   # You can use "lxst" or "mplayer" as the
   # audio playback engine.
