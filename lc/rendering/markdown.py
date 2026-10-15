@@ -44,12 +44,16 @@ class MarkdownFormatter:
     
     # Indent for code block content
     BLOCK_INDENT = "  "
-    
+
+    # Left margin (spaces) before the blockquote vertical bar
+    QUOTE_MARGIN = 1
+
     # Regex patterns for markdown elements
     HEADER_RE = re.compile(r'^(#{1,6})\s+(.+)$')
     CODE_FENCE_RE = re.compile(r'^(\s*)```(.*)$')
     HORIZONTAL_RULE_RE = re.compile(r'^(\s*)(---+|===+|\*\*\*+|___+)\s*$')
     UNORDERED_LIST_RE = re.compile(r'^(\s*)([-*+])\s+(.+)$')
+    BLOCKQUOTE_RE = re.compile(r'^(\s*)(>+)\s?(.*)$')
     
     # Table patterns
     TABLE_ROW_RE = re.compile(r'^\s*\|?(.+?)\|?\s*$')
@@ -91,6 +95,9 @@ class MarkdownFormatter:
         # Check for unordered list
         list_match = self.UNORDERED_LIST_RE.match(line)
         if list_match: return self._format_list_item(list_match)
+        
+        # Check for blockquote
+        if self.is_blockquote(line): return "\n".join(self._format_blockquote(line))
         
         # Apply inline formatting
         line = self._format_inline(line)
@@ -173,6 +180,35 @@ class MarkdownFormatter:
         margin = 10; padding = " " * (margin//2)
         rule = self.RULE_CHAR * (full_width-margin)
         return f"{self.DIM}{padding}{rule}{self.RESET}"
+
+    # Blockquote methods
+
+    # Check if a line is a blockquote (starts with one or more '>' markers)
+    def is_blockquote(self, line: str) -> bool:
+        return self.BLOCKQUOTE_RE.match(line) is not None
+
+    # Render a blockquote line as a list of terminal lines: a left margin,
+    # one dim vertical bar per nesting level, and italic content wrapped
+    # to the render width so every physical line carries the bar prefix
+    def _format_blockquote(self, line: str) -> List[str]:
+        match = self.BLOCKQUOTE_RE.match(line)
+        if match is None: return [line]
+
+        depth = len(match.group(2))
+        content = match.group(3)
+
+        prefix = " " * self.QUOTE_MARGIN + (f"{self.DIM}{self.TABLE_V}{self.RESET} " * depth)
+        prefix_width = self.QUOTE_MARGIN + 2*depth
+
+        formatted = self._format_inline(content)
+        if not content: return [prefix.rstrip()]
+
+        # Sustain italic across any RESET emitted by inline emphasis;
+        # _wrap_cell tracks open styles and carries them across breaks
+        styled = self.ITALIC + formatted.replace(self.RESET, self.RESET + self.ITALIC)
+
+        width = max(self._get_terminal_width() - prefix_width, 4)
+        return [f"{prefix}{cl}{self.RESET}" for cl in self._wrap_cell(styled, width)]
 
     # Image methods
 
@@ -506,10 +542,13 @@ class MarkdownFormatter:
                 body.append(("esc", self.RESET))
             lines.append(body)
             
-            # Continuation: drop the break space, re-open active styles
+            # Continuation: drop the break space, re-open active styles.
+            # The re-open must happen whenever styles are open, even if the
+            # break consumed the remainder of cur (the overflowing word is
+            # appended after this, so an empty rest still needs the styles)
             if rest and rest[0][0] == "ch" and rest[0][1].isspace():
                 rest = rest[1:]
-            if rest:
+            if open_at_end:
                 rest = [("esc", s) for s in open_at_end] + rest
             
             cur = rest
@@ -675,7 +714,13 @@ class MarkdownFormatter:
                     if image_tags is not None:
                         # The image line breaks any pending table
                         if in_table: flush_table_buffer()
-                        result_lines.append(self.render_image_block(image_tags))
+                        for image_tag in image_tags:
+                            result_lines.append(self.render_image_block([image_tag]))
+
+                    # Check for blockquote before table, so quoted pipes
+                    # do not poison the table buffer
+                    elif self.is_blockquote(line):
+                        result_lines.append("\n".join(self._format_blockquote(line)))
 
                     # Check for table
                     elif self.is_table_row(line):
@@ -875,8 +920,10 @@ class StreamingMarkdownRenderer:
             self.line_buffer = ""
             return
 
-        # Check for table handling
-        if self.formatter.is_table_row(line):
+        # Check for table handling. Blockquotes take precedence, so quoted
+        # pipes do not start a bogus table; they fall through to the regular
+        # line path below, where format_line renders the wrapped block
+        if (not self.formatter.is_blockquote(line)) and self.formatter.is_table_row(line):
             if not self.in_table:
                 # Starting potential table
                 self.in_table = True

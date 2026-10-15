@@ -54,7 +54,7 @@ class ImageEmitter:
         # C=1 placement leaves the cursor on the pad; CR back to column zero,
         # then LF the full height so the block is newline-terminated content
         return (" " * left_pad + kgp.place(image.png, cols, rows) +
-                "\r" + "\n" * rows)
+                "\r" + "\n" * max(rows-1,2) )
 
     def placeholder(self, alt: str, ref: str, reason: str = None) -> str:
         label = alt.strip() if alt else ""
