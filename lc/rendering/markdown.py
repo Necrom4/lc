@@ -917,6 +917,7 @@ class StreamingMarkdownRenderer:
             # it leaves the cursor at column zero below the placement
             self._clear_provisional()
             self._write_formatted(self.formatter.render_image_block(image_tags, self._term_width))
+            self.stream.write("\n")
             self.line_buffer = ""
             return
 
