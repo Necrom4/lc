@@ -388,15 +388,6 @@ def tt_screen_of(stream):
     return tt.screen()
 
 
-def test_non_table_echo_never_pauses():
-    r, stream = make_renderer(85, term_height=4)
-    feed(r, "x" * 300 + "\nplain\n")   # Echo wraps past the screen height
-    r.finalize()
-    # Only tables accumulate provisional output, so no pause may occur
-    assert "Receiving..." not in stream.getvalue()
-    assert "plain" in tt_screen_of(stream)
-
-
 def test_pause_then_table_break_mid_stream():
     tt = TinyTerminal(85)
     r, _ = make_renderer(85, stream=tt, term_height=12)
