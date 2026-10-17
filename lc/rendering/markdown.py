@@ -70,8 +70,8 @@ class MarkdownFormatter:
     
     # Inline patterns (processed in order of specificity)
     INLINE_CODE_RE = re.compile(r'`([^`]+)`')
-    BOLD_RE = re.compile(r'\*\*(.+?)\*\*|__(.+?)__')
-    ITALIC_RE = re.compile(r'\*(.+?)\*|_(.+?)_')
+    BOLD_RE = re.compile(r'\*\*(.+?)\*\*|(?<!\w)__(.+?)__(?!\w)')
+    ITALIC_RE = re.compile(r'\*(.+?)\*|(?<!\w)_(.+?)_(?!\w)')
     STRIKE_RE = re.compile(r'~~(.+?)~~')
 
     # Image tags, with optional title, plain or angle-bracketed refs. A
