@@ -478,8 +478,11 @@ def test_image_line_replaced_by_placement():
     lines = screen.split("\n")
     assert "![" not in screen and "tag label" not in screen
     assert lines[0] == "Before" and lines[-1] == "After"
-    # Before, blank, two placement rows, blank, After
-    assert len(lines) == 6, lines
+    # Before, blank, two placement rows, two blank rows (one from the
+    # terminating newline the renderer adds after the block, one from
+    # the blank source line), After. Batch mode produces the same
+    # layout, so batch and streamed screens stay in parity
+    assert len(lines) == 7, lines
     assert emitter.calls == [("x.png", "tag label", 85)]
 
 

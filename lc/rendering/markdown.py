@@ -1,11 +1,39 @@
 # Copyright (c) 2026 Mark Qvist - See LICENSE.md and README.md
 
 import RNS
+import os
 import re
+import sys
 import time
 import random
-import shutil
 from typing import Optional, TextIO, List, Tuple
+
+
+def terminal_size() -> Tuple[int, int]:
+    # Resolve terminal dimensions. An ioctl on stdout wins over COLUMNS/LINES,
+    # so a stale environment cannot override the true window size of a tty.
+    # When the ioctl does not answer (pipes, pagers, scripts), or answers with
+    # a zero dimension (unset winsize on a fresh pty), the environment fills
+    # the gap per-dimension. Invalid, zero and negative environment values are
+    # ignored, leaving 80x24 as the last resort.
+    columns = lines = 0
+    try:
+        size = os.get_terminal_size(sys.stdout.fileno())
+        columns, lines = size.columns, size.lines
+    except Exception: pass
+
+    if columns <= 0: columns = _env_dimension("COLUMNS")
+    if lines <= 0:   lines   = _env_dimension("LINES")
+
+    if columns <= 0: columns = 80
+    if lines <= 0:   lines   = 24
+
+    return columns, lines
+
+def _env_dimension(name: str) -> int:
+    try: value = int(os.environ.get(name, ""))
+    except (TypeError, ValueError): return 0
+    return value if value > 0 else 0
 
 from lc.charwidth import display_width, grapheme_clusters
 from lc.rendering.util import SPINNER_FRAMES, SYSTEM_ICON, THINKING_ICON, IMAGE_ICON
@@ -248,12 +276,8 @@ class MarkdownFormatter:
             return f"{self.BLOCK_INDENT}{self.DIM}{self.BLOCK_MID}{self.RESET} {self.DIM}{self.CODE_FG}{content}{self.RESET}"
     
     def _get_terminal_width(self) -> int:
-        try:
-            size = shutil.get_terminal_size()
-            return max(size.columns, 4)
-        
-        except Exception: return 80  # Default fallback
-    
+        return max(terminal_size()[0], 4)
+
     def format_codeblock_start(self, simple: bool = True) -> str:
         if simple:
             border = self.RULE_CHAR * self._get_terminal_width()
@@ -768,16 +792,10 @@ class StreamingMarkdownRenderer:
         self._last_pause_frame = 0.0      # Time of the last pause spinner frame
 
     def _get_terminal_width(self) -> int:
-        try:
-            size = shutil.get_terminal_size()
-            return max(size.columns, 4)
-        except Exception: return 80  # Default fallback
+        return max(terminal_size()[0], 4)
 
     def _get_terminal_height(self) -> int:
-        try:
-            size = shutil.get_terminal_size()
-            return max(size.lines, 3)
-        except Exception: return 24  # Default fallback
+        return max(terminal_size()[1], 3)
 
     def _update_term_size(self) -> None:
         self._term_width = self._get_terminal_width()
