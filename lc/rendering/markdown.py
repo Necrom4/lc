@@ -10,12 +10,6 @@ from typing import Optional, TextIO, List, Tuple
 
 
 def terminal_size() -> Tuple[int, int]:
-    # Resolve terminal dimensions. An ioctl on stdout wins over COLUMNS/LINES,
-    # so a stale environment cannot override the true window size of a tty.
-    # When the ioctl does not answer (pipes, pagers, scripts), or answers with
-    # a zero dimension (unset winsize on a fresh pty), the environment fills
-    # the gap per-dimension. Invalid, zero and negative environment values are
-    # ignored, leaving 80x24 as the last resort.
     columns = lines = 0
     try:
         size = os.get_terminal_size(sys.stdout.fileno())
@@ -81,7 +75,16 @@ class MarkdownFormatter:
     CODE_FENCE_RE = re.compile(r'^(\s*)```(.*)$')
     HORIZONTAL_RULE_RE = re.compile(r'^(\s*)(---+|===+|\*\*\*+|___+)\s*$')
     UNORDERED_LIST_RE = re.compile(r'^(\s*)([-*+])\s+(.+)$')
+    ORDERED_LIST_RE = re.compile(r'^(\s*)(\d+)([.)])\s+(.+)$')
     BLOCKQUOTE_RE = re.compile(r'^(\s*)(>+)\s?(.*)$')
+
+    # List rendering policy: source indentation is normalised to a fixed
+    # indent per nesting level (two columns), item content is word-wrapped
+    # to the render width, and continuation lines hang under the item text
+    # rather than starting at column zero.
+    LIST_BULLET = "•"
+    LIST_INDENT = "  "
+    LIST_LEVEL_MAX = 4
     
     # Table patterns
     TABLE_ROW_RE = re.compile(r'^\s*\|?(.+?)\|?\s*$')
@@ -102,9 +105,25 @@ class MarkdownFormatter:
     # ANSI escape sequence pattern (for stripping when calculating width)
     ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;]*m')
 
-    def __init__(self, table_mode: str = "full"):
+    def __init__(self, table_mode: str = "full", wrap: Optional[bool] = None):
         self.table_mode = table_mode
         self.image_emitter = None   # ImageEmitter capability object, or None
+        # Hard-wrap policy for text content: True forces wrapping, False
+        # disables it, None (auto) wraps on a tty only. In auto mode, piped
+        # output keeps source newlines so downstream consumers (glow, pagers,
+        # files) can re-wrap freely at their own width.
+        self.wrap = wrap
+
+    # Width available for hard line wrapping, or None when wrapping is
+    # disabled. A zero or negative terminal width is treated as absent and
+    # falls back to the formatter minimum via callers, which clamp.
+    def _wrap_width(self) -> Optional[int]:
+        if self.wrap is False: return None
+        if self.wrap is None:
+            try:
+                if not sys.stdout.isatty(): return None
+            except Exception: return None
+        return self._get_terminal_width()
     
     def strip_ansi(self, text: str) -> str: return self.ANSI_ESCAPE_RE.sub('', text)
     
@@ -123,6 +142,10 @@ class MarkdownFormatter:
         # Check for unordered list
         list_match = self.UNORDERED_LIST_RE.match(line)
         if list_match: return self._format_list_item(list_match)
+
+        # Check for ordered list
+        ordered_match = self.ORDERED_LIST_RE.match(line)
+        if ordered_match: return self._format_ordered_item(ordered_match)
         
         # Check for blockquote
         if self.is_blockquote(line): return "\n".join(self._format_blockquote(line))
@@ -195,13 +218,43 @@ class MarkdownFormatter:
         elif level == 2: return f"{self.BOLD}{content}{self.RESET}"
         else:            return f"{self.BOLD}{self.DIM}{content}{self.RESET}"
     
+    # Normalise the source indentation of a list item to a nesting level:
+    # tabs count as four columns, each two columns of source indent is one
+    # level, and deeper nesting is clamped so pathological indentation cannot
+    # squeeze the render width away
+    def _list_level(self, indent: str) -> int:
+        return min(len(indent.expandtabs(4)) // 2, self.LIST_LEVEL_MAX)
+
+    # Assemble one list item into one or more physical lines: a first line
+    # carrying the marker, and continuation lines hung under the item text.
+    # Content is word-wrapped to the render width minus the hanging indent
+    # when wrapping is enabled, with styles re-opened across breaks by
+    # _wrap_cell; the blockquote renderer is the model. marker_width is the
+    # printed width of the marker, so the hanging indent aligns continuations
+    # under the first content column regardless of marker shape or width.
+    def _format_list_line(self, level: int, marker: str, marker_width: int, content: str) -> str:
+        left = self.LIST_INDENT * level
+        hanging = left + " " * (marker_width + 1)
+        if not content: return f"{left}{marker}"
+
+        width = self._wrap_width()
+        if width is None: return f"{left}{marker} {content}"
+
+        lines = self._wrap_cell(content, max(width - len(hanging), 4))
+        return "\n".join([f"{left}{marker} {lines[0]}"] + [f"{hanging}{cl}" for cl in lines[1:]])
+
     def _format_list_item(self, match: re.Match) -> str:
-        indent = match.group(1)
-        bullet = match.group(2)
-        content = match.group(3)
-        
-        content = self._format_inline(content)        
-        return f"{indent}{self.DIM}•{self.RESET} {content}"
+        level = self._list_level(match.group(1))
+        content = self._format_inline(match.group(3))
+        marker = f"{self.DIM}{self.LIST_BULLET}{self.RESET}"
+        return self._format_list_line(level, marker, display_width(self.LIST_BULLET), content)
+
+    def _format_ordered_item(self, match: re.Match) -> str:
+        level = self._list_level(match.group(1))
+        marker_str = f"{match.group(2)}{match.group(3)}"
+        content = self._format_inline(match.group(4))
+        marker = f"{self.DIM}{marker_str}{self.RESET}"
+        return self._format_list_line(level, marker, display_width(marker_str), content)
     
     def _format_horizontal_rule(self) -> str:
         full_width = self._get_terminal_width()
