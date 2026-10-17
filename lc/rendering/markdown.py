@@ -1,36 +1,14 @@
 # Copyright (c) 2026 Mark Qvist - See LICENSE.md and README.md
 
 import RNS
-import os
 import re
 import sys
 import time
 import random
 from typing import Optional, TextIO, List, Tuple
 
-
-def terminal_size() -> Tuple[int, int]:
-    columns = lines = 0
-    try:
-        size = os.get_terminal_size(sys.stdout.fileno())
-        columns, lines = size.columns, size.lines
-    except Exception: pass
-
-    if columns <= 0: columns = _env_dimension("COLUMNS")
-    if lines <= 0:   lines   = _env_dimension("LINES")
-
-    if columns <= 0: columns = 80
-    if lines <= 0:   lines   = 24
-
-    return columns, lines
-
-def _env_dimension(name: str) -> int:
-    try: value = int(os.environ.get(name, ""))
-    except (TypeError, ValueError): return 0
-    return value if value > 0 else 0
-
 from lc.charwidth import display_width, grapheme_clusters
-from lc.rendering.util import SPINNER_FRAMES, SYSTEM_ICON, THINKING_ICON, IMAGE_ICON
+from lc.rendering.util import SPINNER_FRAMES, SYSTEM_ICON, THINKING_ICON, IMAGE_ICON, terminal_size
 
 class MarkdownFormatter:
     # ANSI escape sequences

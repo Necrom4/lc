@@ -16,8 +16,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import lc.rendering.markdown as md
-from lc.rendering.markdown import terminal_size, MarkdownFormatter, StreamingMarkdownRenderer
+import lc.rendering.util as util
+from lc.rendering.util import terminal_size
+from lc.rendering.markdown import MarkdownFormatter, StreamingMarkdownRenderer
+from lc.rendering import markdown as md
 
 
 def set_env(monkeypatch, columns=None, lines=None):
@@ -28,13 +30,13 @@ def set_env(monkeypatch, columns=None, lines=None):
 
 
 def stub_ioctl(monkeypatch, columns, lines):
-    monkeypatch.setattr(md.os, "get_terminal_size",
+    monkeypatch.setattr(util.os, "get_terminal_size",
                         lambda fd: os.terminal_size((columns, lines)))
 
 
 def break_ioctl(monkeypatch):
     def raise_oserror(fd): raise OSError("not a tty")
-    monkeypatch.setattr(md.os, "get_terminal_size", raise_oserror)
+    monkeypatch.setattr(util.os, "get_terminal_size", raise_oserror)
 
 
 def test_ioctl_wins_over_stale_env(monkeypatch):
@@ -92,3 +94,8 @@ def test_renderer_clamps_minimums(monkeypatch):
     renderer = StreamingMarkdownRenderer(MarkdownFormatter(), sys.stdout)
     assert renderer._get_terminal_width() == 4
     assert renderer._get_terminal_height() == 3
+
+
+def test_markdown_reexports_terminal_size():
+    # The renderer keeps working through the shared resolver in util
+    assert md.terminal_size is terminal_size

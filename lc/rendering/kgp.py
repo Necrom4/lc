@@ -42,6 +42,14 @@ CELL_SIZE_RESPONSE_RE = re.compile(b"\x1b\\[4;(?P<h>\\d+);(?P<w>\\d+)t")
 
 QUERY_TIMEOUT = 0.3
 
+# Once the buffer holds one or more complete responses, wait out this quiet
+# period before returning, so concatenated replies (16t followed by DA1)
+# are all collected
+RESPONSE_GAP = 0.05
+
+# Window used to discard input already queued before a query is written
+PREDRAIN_WINDOW = 0.01
+
 # Last-resort cell metrics when neither TIOCGWINSZ nor XTWINOPS report
 # pixel dimensions. Only the 1:2 aspect matters: the emulator performs
 # the actual image scaling, our numbers only pick the cell rectangle.
@@ -67,9 +75,57 @@ def _open_tty():
     except OSError: return -1
 
 
+def _responses_complete(data: bytes) -> bool:
+    # True when the buffer is non-empty and consists entirely of complete
+    # terminal responses: CSI sequences terminated by a final byte
+    # (0x40-0x7E), and OSC/APC/DCS/PM/SOS string sequences terminated by
+    # BEL or ST (ESC \). Concatenated responses are all parsed, so a buffer
+    # holding a cell-size reply followed by a DA1 reply is complete only
+    # once both have terminated. A partial trailing sequence, or a
+    # non-response byte (typed input), makes the buffer incomplete.
+    #
+    # Replacing the old "ends with ESC \ or c" heuristic, this prevents a
+    # late reply to a previous query from being misattributed to the next
+    # one, which used to cut the second read short and orphan its own
+    # replies into the input stream.
+    if not data: return False
+
+    i, n = 0, len(data)
+    while i < n:
+        if data[i] != 0x1b: return False
+        if i + 1 >= n: return False
+
+        c = data[i + 1]
+        if c == 0x5b:  # CSI
+            j = i + 2
+            while j < n and not (0x40 <= data[j] <= 0x7e):
+                if data[j] == 0x1b: return False   # unterminated, new sequence
+                j += 1
+            if j >= n: return False
+            i = j + 1
+
+        elif c in (0x5d, 0x5f, 0x50, 0x58, 0x5e):  # OSC APC DCS PM SOS
+            j = i + 2
+            while j < n:
+                if data[j] == 0x07: j += 1; break
+                if data[j] == 0x1b and j + 1 < n and data[j + 1] == 0x5c: j += 2; break
+                j += 1
+            else:
+                return False
+            i = j
+
+        else:
+            return False
+
+    return True
+
+
 def query_tty(request: bytes, timeout: float = QUERY_TIMEOUT) -> bytes:
     # Sends a query to the terminal and returns the raw response, or b""
-    # on any failure or timeout. Never blocks indefinitely.
+    # on any failure or timeout. Reads until the buffer holds one or more
+    # complete responses followed by a short quiet period, so multi-part
+    # replies are collected promptly and partial replies are never treated
+    # as settled. Never blocks longer than the deadline.
     global _query_failed
     if _query_failed or not termios: return b""
 
@@ -92,22 +148,43 @@ def query_tty(request: bytes, timeout: float = QUERY_TIMEOUT) -> bytes:
         # TCSANOW, not TCSAFLUSH: the latter drains the output queue and
         # can block indefinitely on some pseudo-terminals
         termios.tcsetattr(fd, termios.TCSANOW, new_attr)
+
+        # Discard input that has already arrived - typically a reply to an
+        # earlier query that missed its window. Without this, the reply
+        # would be misattributed to this query, this query's own replies
+        # would then be orphaned, and both would leak into the editor.
+        # Only already-queued bytes are dropped, so this costs no time.
+        try:
+            while True:
+                ready, _, _ = select.select([fd], [], [], PREDRAIN_WINDOW)
+                if not ready: break
+                chunk = os.read(fd, 65536)
+                if not chunk: break
+        except (OSError, BlockingIOError): pass
+
         try: os.write(fd, request)
         except (BlockingIOError, OSError): return b""
 
         response = bytearray()
         deadline = time.monotonic() + timeout
+        settled_at = None
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0: break
-            try: ready, _, _ = select.select([fd], [], [], remaining)
+            now = time.monotonic()
+            if response and _responses_complete(response):
+                if settled_at is None: settled_at = now + RESPONSE_GAP
+                if now >= settled_at: break
+                wait = min(settled_at - now, deadline - now)
+            else:
+                settled_at = None
+                wait = deadline - now
+            if wait <= 0: break
+            try: ready, _, _ = select.select([fd], [], [], wait)
             except (OSError, ValueError): break
-            if not ready: break
+            if not ready: continue
             try: chunk = os.read(fd, 4096)
             except (BlockingIOError, OSError): continue
             if not chunk: break
             response += chunk
-            if response.endswith(b"\x1b\\") or response.endswith(b"c"): break
 
         last_query_response[:] = response
         return bytes(response)

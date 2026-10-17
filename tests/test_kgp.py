@@ -112,3 +112,43 @@ if __name__ == "__main__":
         t()
         print(f"PASS {t.__name__}")
     print(f"\nAll {len(tests)} tests passed")
+
+
+##############################
+# Response framing           #
+##############################
+
+def test_framing_empty_incomplete():
+    assert kgp._responses_complete(b"") is False
+
+
+def test_framing_kitty_apc():
+    assert kgp._responses_complete(b"\x1b_Gi=31;OK\x1b\\") is True
+    assert kgp._responses_complete(b"\x1b_Gi=31;OK") is False        # no ST
+    assert kgp._responses_complete(b"\x1b_Gi=31;OK\x1b") is False    # ST split
+    assert kgp._responses_complete(b"\x1b_Gi=31;FOO\x07") is True    # BEL
+
+
+def test_framing_csi():
+    assert kgp._responses_complete(b"\x1b[4;31;14t") is True         # cell size
+    assert kgp._responses_complete(b"\x1b[?62;52;c") is True         # DA1
+    assert kgp._responses_complete(b"\x1b[23;1R") is True            # CPR
+    assert kgp._responses_complete(b"\x1b[4;31;14") is False         # no final
+    assert kgp._responses_complete(b"\x1b[4;31;14t\x1b") is False    # dangling
+
+
+def test_framing_concatenated():
+    # The exact burst from the leak bug: cell-size reply followed by DA1
+    assert kgp._responses_complete(b"\x1b[4;31;14t\x1b[?62;52;c") is True
+    assert kgp._responses_complete(b"\x1b[4;31;14t\x1b[?62;52;") is False
+    # Kitty reply followed by more
+    burst = b"\x1b_Gi=31;OK\x1b\\" + b"\x1b[4;31;14t" + b"\x1b[?62;52;c"
+    assert kgp._responses_complete(burst) is True
+    assert kgp._responses_complete(burst[:-1]) is False
+
+
+def test_framing_rejects_non_response_bytes():
+    assert kgp._responses_complete(b"abc") is False
+    assert kgp._responses_complete(b"Gi=31;OK") is False             # stripped body
+    assert kgp._responses_complete(b"a\x1b[23;1R") is False          # typed-ahead
+    assert kgp._responses_complete(b"\x1b") is False                 # bare ESC

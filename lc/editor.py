@@ -16,6 +16,8 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import Optional, Callable, Any, Dict
 
+from lc.rendering.util import terminal_size
+
 
 class KeyType(Enum):
     CHAR            = auto()
@@ -225,9 +227,12 @@ class InlineEditor:
 
     def _update_terminal_size(self):
         try:
-            size = shutil.get_terminal_size()
-            self._term_width = size.columns
-            self._term_height = size.lines
+            # Same resolution policy as the markdown renderer: ioctl first,
+            # so a stale COLUMNS environment cannot make the editor wrap at
+            # a width smaller than the actual window
+            columns, lines = terminal_size()
+            self._term_width = columns
+            self._term_height = lines
         
         # Keep defaults as fallback
         except Exception: pass
@@ -394,49 +399,76 @@ class InlineEditor:
 
     def _read_escape_sequence(self) -> Key:
         c1 = sys.stdin.read(1)
-        
+
         # Alt+Enter (escape followed by \r or \n)
         if c1 in ('\r', '\n'): return Key(KeyType.SUBMIT)
-        
-        if c1 == '[':
+
+        # SS3 sequences (ESC O x): exactly one final byte
+        if c1 == 'O':
             c2 = sys.stdin.read(1)
-            if c2 == 'A': return Key(KeyType.UP)
-            elif c2 == 'B': return Key(KeyType.DOWN)
-            elif c2 == 'C': return Key(KeyType.RIGHT)
-            elif c2 == 'D': return Key(KeyType.LEFT)
-            elif c2 == 'H': return Key(KeyType.HOME)
-            elif c2 == 'F': return Key(KeyType.END)
-
-            # Extended sequence: 1;5X for Ctrl+Arrow keys
-            elif c2 == '1':
-                c3 = sys.stdin.read(1)
-                if c3 == ';':
-                    c4 = sys.stdin.read(1)
-                    if c4 == '5':
-                        c5 = sys.stdin.read(1)
-                        if c5 == 'C': return Key(KeyType.WORD_RIGHT)
-                        elif c5 == 'D': return Key(KeyType.WORD_LEFT)
-                return Key(KeyType.UNKNOWN)
-
-            elif c2 == '3':
-                if sys.stdin.read(1) == '~': return Key(KeyType.DELETE)
-                return Key(KeyType.UNKNOWN)
-
-            elif c2.isdigit():
-                c3 = sys.stdin.read(1)
-                if c3 == '~':
-                    if c2 == '1': return Key(KeyType.HOME)
-                    elif c2 == '4': return Key(KeyType.END)
-                    elif c2 == '3': return Key(KeyType.DELETE)
-                return Key(KeyType.UNKNOWN)
-
-        elif c1 == 'O':
-            c2 = sys.stdin.read(1)
-            if not c2: return Key(KeyType.UNKNOWN)
             if c2 == 'H': return Key(KeyType.HOME)
             elif c2 == 'F': return Key(KeyType.END)
+            return Key(KeyType.UNKNOWN)
+
+        if c1 == '[':
+            # CSI: consume parameter and intermediate bytes up to and
+            # including the final byte (0x40-0x7E), then interpret only the
+            # sequences the editor actually uses. Consuming complete CSI
+            # sequences means query responses that arrive late from the
+            # startup probes (cursor reports, device attributes, cell size
+            # reports) are swallowed whole, instead of their unconsumed
+            # bodies being inserted into the text buffer as characters
+            params = ""
+            while True:
+                c = sys.stdin.read(1)
+                if not c: return Key(KeyType.UNKNOWN)
+                if '\x40' <= c <= '\x7e': return self._interpret_csi(params, c)
+                params += c
+                if len(params) > 32: return Key(KeyType.UNKNOWN)  # runaway guard
+
+        if c1 in (']', '_', 'P', 'X', '^'):
+            # OSC / APC / DCS / PM / SOS string sequences, terminated by
+            # BEL or ST (ESC \). This is where late Kitty graphics replies
+            # land; the whole string is consumed and discarded.
+            self._consume_string_sequence()
+            return Key(KeyType.UNKNOWN)
+
+        # Anything else (Alt+char, lone ESC followed by printables) is a
+        # complete, unrecognised key event: only the two bytes are consumed
+        return Key(KeyType.UNKNOWN)
+
+    def _interpret_csi(self, params: str, final: str) -> Key:
+        if not params:
+            if final == 'A': return Key(KeyType.UP)
+            if final == 'B': return Key(KeyType.DOWN)
+            if final == 'C': return Key(KeyType.RIGHT)
+            if final == 'D': return Key(KeyType.LEFT)
+            if final == 'H': return Key(KeyType.HOME)
+            if final == 'F': return Key(KeyType.END)
+
+        elif final == '~':
+            if params == '1': return Key(KeyType.HOME)
+            if params == '3': return Key(KeyType.DELETE)
+            if params == '4': return Key(KeyType.END)
+
+        elif params == '1;5':
+            if final == 'C': return Key(KeyType.WORD_RIGHT)
+            if final == 'D': return Key(KeyType.WORD_LEFT)
 
         return Key(KeyType.UNKNOWN)
+
+    def _consume_string_sequence(self) -> None:
+        # Read until BEL or ST (ESC \). Bounded, so a malformed sequence
+        # cannot stall the input loop.
+        prev = ""
+        limit = 8192
+        while limit > 0:
+            c = sys.stdin.read(1)
+            if not c: return
+            if c == '\x07': return
+            if prev == '\x1b' and c == '\\': return
+            prev = c
+            limit -= 1
 
     def _dispatch(self, key: Key):
         handlers: dict[KeyType, Callable[[], None]] = { KeyType.CHAR: lambda: self._insert_char(key.char),
