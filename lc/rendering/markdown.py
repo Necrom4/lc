@@ -150,10 +150,20 @@ class MarkdownFormatter:
         # Check for blockquote
         if self.is_blockquote(line): return "\n".join(self._format_blockquote(line))
         
-        # Apply inline formatting
+        # Apply inline formatting, then hard-wrap to the render width when
+        # wrapping is enabled (auto mode: tty only). Headers, rules, list
+        # items, blockquotes, images and tables were dispatched above and
+        # keep their own width handling; code blocks are dispatched by the
+        # callers and never wrap, preserving code integrity. Continuation
+        # lines start at column zero, re-opening any styles that were open
+        # at the break; piped output keeps source newlines so downstream
+        # consumers can re-wrap freely.
         line = self._format_inline(line)
-        
-        return line
+
+        width = self._wrap_width()
+        if width is None: return line
+
+        return "\n".join(self._wrap_cell(line, width))
     
     def _format_inline(self, text: str) -> str:
         # Extract inline code blocks and replace with placeholders
@@ -865,7 +875,7 @@ class StreamingMarkdownRenderer:
                 chunk = post
 
             else:
-                if (self.in_table and not self._provisional_paused and self._echo_exceeds_rows(display_width(self.line_buffer + chunk))):
+                if (not self._provisional_paused and self._echo_exceeds_rows(display_width(self.line_buffer + chunk))):
                     self._pause_provisional(self._provisional_cursor_offset() + 1)
 
                 self.line_buffer += chunk
