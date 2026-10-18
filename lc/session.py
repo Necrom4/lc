@@ -703,9 +703,7 @@ class Session:
         print()
 
     def run_interactive(self, gate_level: Optional[int] = None) -> int:
-        # Calibrate printed character widths against
-        # the connected terminal before any output so
-        # the probe line is the first thing on screen
+        # Calibrate printed character widths
         self.control_plane.calibrate_widths()
 
         # Probe graphics capability and cell metrics
