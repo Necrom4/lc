@@ -826,8 +826,10 @@ def main() -> int:
                 
                 try: text = path.read_text(encoding="utf-8")
                 except UnicodeDecodeError:
-                    print(f"Error: File does not appear to be valid text: {args.render}", file=sys.stderr)
-                    return 1
+                    if path.suffix.lower() in [".jpg", ".png", ".webp", ".gif", ".tiff", ".tif"]: text = f"![image]({path})"
+                    else:
+                        print(f"Error: File does not appear to be valid text: {args.render}", file=sys.stderr)
+                        return 1
             
             text = text.strip()
             if not text:
@@ -838,7 +840,10 @@ def main() -> int:
             # not the invocation directory; stdin has no base and falls
             # back to the working directory
             base_dir = path.parent if args.render != "-" else None
-            print(standalone_formatter(base_dir).format_block(text).rstrip().lstrip())
+            rendered = standalone_formatter(base_dir).format_block(text)
+            if not text.startswith("![image]("): rendered = rendered.rstrip().lstrip()
+            else:                                rendered = f"\n{rendered}"
+            print(rendered)
             return 0
 
     except Exception as e:
