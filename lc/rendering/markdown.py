@@ -482,8 +482,44 @@ class MarkdownFormatter:
         
         return result
 
+    def _waterfill_columns(self, natural: List[int], avail: int, min_col_width: int = 3) -> List[int]:
+        num_cols = len(natural)
+        if num_cols == 0: return []
+        
+        floors = [min(min_col_width, w) for w in natural]
+        if avail >= sum(natural): return list(natural)        
+        if avail < sum(floors):
+            if avail < num_cols: return [1] * num_cols
+            share, rem = divmod(avail, num_cols)
+            col_widths = [share] * num_cols
+            for i in sorted(range(num_cols), key=lambda i: (-natural[i], i))[:rem]:
+                col_widths[i] += 1
+            return col_widths
+        
+        low, high = min(floors), max(natural)
+        while low < high:
+            mid = (low + high) // 2
+            poured = sum(min(max(mid, floors[i]), natural[i]) for i in range(num_cols))
+            if poured < avail: low = mid + 1
+            else:              high = mid
+        
+        col_widths = [min(max(low, floors[i]), natural[i]) for i in range(num_cols)]
+        
+        excess = sum(col_widths) - avail
+        if excess > 0:
+            donors = [i for i in range(num_cols) if col_widths[i] > floors[i]]
+            donors.sort(key=lambda i: (-natural[i], i))
+            for i in donors:
+                if excess <= 0: break
+                col_widths[i] -= 1
+                excess -= 1
+        
+        return col_widths
+    
     def _table_layout(self, header_cells: List[str], data_rows: List[List[str]]) -> List[int]:
-        # Calculate column widths based on content
+        # Calculate each column's natural width: the widest single-line
+        # rendering of any of its cells, which is the width it would claim
+        # if the terminal were infinitely wide
         num_cols = len(header_cells)
         col_widths = [0] * num_cols
         
@@ -495,30 +531,13 @@ class MarkdownFormatter:
                 width = self.visible_width(formatted)
                 col_widths[i] = max(col_widths[i], width)
         
-        # Apply minimum width and calculate total
-        min_col_width = 3
-        col_widths = [max(w, min_col_width) for w in col_widths]
-        
-        # Check terminal width constraint
+        # Check terminal width constraint and distribute what is available
+        # over the columns by water-filling
         term_width = self._get_terminal_width()
         # Total = sum of columns + 3 chars per column (space + 2 borders) + 1 for final border
-        total_inner = sum(col_widths)
-        total_width = total_inner + (num_cols * 3) + 1
+        avail = term_width - (num_cols * 3) - 1
         
-        if total_width > term_width:
-            # Need to truncate - reduce widest columns proportionally
-            excess = total_width - term_width
-            # Sort columns by width descending
-            indexed_widths = [(i, w) for i, w in enumerate(col_widths)]
-            indexed_widths.sort(key=lambda x: -x[1])
-            
-            for i, w in indexed_widths:
-                if excess <= 0: break
-                reduction = min(excess, w - min_col_width)
-                col_widths[i] -= reduction
-                excess -= reduction
-        
-        return col_widths
+        return self._waterfill_columns(col_widths, avail)
 
     def _table_border(self, col_widths: List[int], left: str, mid: str, right: str) -> str:
         border = f"{self.DIM}{left}"
