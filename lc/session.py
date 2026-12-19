@@ -88,8 +88,7 @@ class SessionManager:
     def delete_session(cls, config: Config, session: Path) -> None:
         if session == cls.get_active_session(config):
             os.unlink(config.path / "sessions" / "active")
-        if session:
-            os.remove(session)
+        os.remove(session)
 
 class Session:    
     SESSION_VERSION          = 1
