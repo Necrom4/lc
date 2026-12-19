@@ -31,6 +31,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("-m", "--model", type=str, metavar="NAME", help="Use named model configuration from config")
     parser.add_argument("-R", "--rebuild", action="store_true", help="Rebuild system prompt on resume (invalidates KV-cache, loads new skills, etc.)")
     parser.add_argument("-l", "--sessions", action="store_true", help="List available sessions and exit")
+    parser.add_argument("-x", "--delete-session", type=str, metavar="ID", help="Delete selected session and exit")
     parser.add_argument("-S", "--inspect", type=str, metavar="ID|PATH", help="Inspect session by ID/name or path to msgpack file")
     parser.add_argument("-f", "--follow", action="store_true", help="Follow session updates (stream mode, use with --inspect)")
     parser.add_argument("-M", "--no-markdown", action="store_true", help="Disable markdown rendering, even if enabled in config")
@@ -870,7 +871,11 @@ def main() -> int:
         
         # Handle session listing
         if args.sessions: return list_sessions(config)
-        
+
+        # Delete a selected session
+        if args.delete_session:
+            return delete_session(config, args.delete_session)
+
         # Handle session inspection
         if args.inspect:
             # Handle follow mode (streaming)
