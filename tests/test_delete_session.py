@@ -28,17 +28,41 @@ def run_lc(config, *args):
     )
 
 
-@pytest.mark.parametrize("reference", ["test-id", "test-name", "path"])
+@pytest.mark.parametrize("reference", ["test-id", "test-name"])
 def test_delete_session_by_reference(session_config, reference):
     config, session = session_config
-    if reference == "path":
-        reference = str(session)
 
     result = run_lc(config, "-x", reference)
 
     assert result.returncode == 0, result.stderr
     assert not session.exists()
     assert "Deleted" in result.stdout
+
+
+def test_delete_rejects_file_path(session_config, tmp_path):
+    config, session = session_config
+    unrelated = tmp_path / "unrelated.txt"
+    unrelated.write_text("keep")
+
+    result = run_lc(config, "-x", str(unrelated))
+
+    assert result.returncode != 0
+    assert unrelated.read_text() == "keep"
+    assert session.exists()
+
+
+def test_delete_rejects_session_symlink(session_config, tmp_path):
+    config, session = session_config
+    outside = tmp_path / "outside.msgpack"
+    outside.write_bytes(umsgpack.packb({"session_id": "outside", "name": "outside"}))
+    link = session.parent / "outside.msgpack"
+    link.symlink_to(outside)
+
+    result = run_lc(config, "-x", "outside")
+
+    assert result.returncode != 0
+    assert link.is_symlink()
+    assert outside.exists()
 
 
 def test_delete_missing_session_reports_error(session_config):

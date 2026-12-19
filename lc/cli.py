@@ -31,7 +31,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("-m", "--model", type=str, metavar="NAME", help="Use named model configuration from config")
     parser.add_argument("-R", "--rebuild", action="store_true", help="Rebuild system prompt on resume (invalidates KV-cache, loads new skills, etc.)")
     parser.add_argument("-l", "--sessions", action="store_true", help="List available sessions and exit")
-    parser.add_argument("-x", "--delete-session", type=str, metavar="ID|NAME|PATH", help="Delete selected session and exit")
+    parser.add_argument("-x", "--delete-session", type=str, metavar="ID|NAME", help="Delete selected session and exit")
     parser.add_argument("-S", "--inspect", type=str, metavar="ID|PATH", help="Inspect session by ID/name or path to msgpack file")
     parser.add_argument("-f", "--follow", action="store_true", help="Follow session updates (stream mode, use with --inspect)")
     parser.add_argument("-M", "--no-markdown", action="store_true", help="Disable markdown rendering, even if enabled in config")
@@ -103,14 +103,20 @@ def list_sessions(config: Config) -> int:
 def delete_session(config: Config, session_ref: str) -> int:
     from lc.session import SessionManager
 
-    session = _resolve_session_file(config, session_ref)
+    sessions = SessionManager.list_sessions(config)
+    match = next((s for s in sessions if s.get("session_id") == session_ref), None)
+    if not match:
+        match = next((s for s in sessions if s.get("name") == session_ref), None)
+    session = config.path / "sessions" / match["_file"] if match else None
+    if session and session.is_symlink():
+        session = None
     if not session:
         print(f"Error: Session not found: {session_ref}", file=sys.stderr)
         return 1
 
     SessionManager.delete_session(config, session)
 
-    print(f"Deleted '{session_ref}' at {session}")
+    print(f"Deleted {session_ref}")
 
     return 0
 
