@@ -99,6 +99,20 @@ def list_sessions(config: Config) -> int:
 
     return 0
 
+def delete_session(config: Config, name: str) -> int:
+    from lc.session import SessionManager
+
+    session = SessionManager.find_session_by_name(config, name)
+    if not session:
+        print(f"Session '{name}' not found.")
+        return 0
+
+    SessionManager.delete_session(config, session)
+
+    print(f"Deleted '{name}' at {session}")
+
+    return 0
+
 def _resolve_session_file(config: Config, session_ref: str) -> Optional[Path]:
     """Resolve session reference to file path."""
     from lc.session import SessionManager
