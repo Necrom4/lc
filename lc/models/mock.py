@@ -5,7 +5,7 @@
 import json
 from typing import List, Dict, Any, Optional
 
-from lc.agent import ModelBackend
+from lc.models import ModelBackend
 
 
 class MockBackend(ModelBackend):
@@ -64,4 +64,21 @@ class MockBackend(ModelBackend):
                 "completion_tokens": 50,
                 "total_tokens": len(last_message) // 4 + 50
             }
+        }
+
+    def synthesize_speech(self, text: str) -> Dict[str, Any]:
+        """Return a mock speech synthesis failure."""
+        return {
+            "success": False,
+            "audio": None,
+            "format": None,
+            "error": "Mock backend does not support speech synthesis",
+        }
+
+    def transcribe_speech(self, audio_path: str) -> Dict[str, Any]:
+        """Return a mock speech transcription failure."""
+        return {
+            "success": False,
+            "text": None,
+            "error": "Mock backend does not support speech transcription",
         }

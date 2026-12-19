@@ -16,7 +16,7 @@ from RNS.vendor import umsgpack as mp
 
 from lc.config import Config
 from lc.agent import Agent
-from lc.rendering import TTYRenderer
+from lc.planes import TTYRenderer
 from lc.models.openai import OpenAIBackend
 from lc.models.mock import MockBackend
 from lc.context import ContextAnalyzer, ContextShiftManager
@@ -92,7 +92,7 @@ class Session:
     SESSION_IDLE             = -1
     LOCK_EXT                 = ".lock"
     
-    def __init__(self, config: Config, session_id: Optional[str] = None, session_name: Optional[str] = None, disable_markdown: bool = False):
+    def __init__(self, config: Config, session_id: Optional[str] = None, session_name: Optional[str] = None):
         self.config = config
         self.degraded = False
         self.session_id = session_id or str(uuid.uuid4())
@@ -100,6 +100,7 @@ class Session:
         self.created_at = time.time()
         self.updated_at = self.created_at
         self.working_dir = Path.cwd()
+        self.control_plane = None
         self.jinja = jinja2.Environment(undefined=jinja2.Undefined)
 
         if not os.path.isfile(self.config.identity_path):
@@ -125,7 +126,6 @@ class Session:
         self.session_file_path = None
         self._is_resumed = False
         self._is_interactive = False
-        self._disable_markdown = disable_markdown
     
     @classmethod
     def get_version(cls) -> str:
@@ -133,8 +133,8 @@ class Session:
         return __version__
     
     @classmethod
-    def create(cls, config: Config, session_name: Optional[str] = None, disable_markdown: bool = False, model_override: Optional[str] = None) -> "Session":
-        session = cls(config, session_name=session_name, disable_markdown=disable_markdown)
+    def create(cls, config: Config, session_name: Optional[str] = None, model_override: Optional[str] = None) -> "Session":
+        session = cls(config, session_name=session_name)
         session.model_override = model_override
         session._initialize()
         session.save()
@@ -144,13 +144,12 @@ class Session:
     @classmethod
     def create_or_resume(cls,  config: Config,  resume: bool = False,  session_id: Optional[str] = None,
                          session_name: Optional[str] = None, rebuild_system_prompt: bool = False,
-                         disable_markdown: bool = False, model_override: Optional[str] = None) -> "Session":
+                         model_override: Optional[str] = None) -> "Session":
 
         if resume or session_id:
             existing = cls.load(config, session_id, rebuild_system_prompt=rebuild_system_prompt)
             if existing: 
                 existing._is_resumed = True
-                existing._disable_markdown = disable_markdown
                 # CLI flag takes precedence over saved session model
                 # If CLI flag provided, update session for future resumptions
                 if model_override is not None: existing.model_override = model_override
@@ -158,7 +157,7 @@ class Session:
 
             elif session_id: raise ValueError(f"Session not found: {session_id}")
         
-        return cls.create(config, session_name=session_name, disable_markdown=disable_markdown, model_override=model_override)
+        return cls.create(config, session_name=session_name, model_override=model_override)
     
     @classmethod
     def load(cls,  config: Config,  session_id: Optional[str] = None, rebuild_system_prompt: bool = False) -> Optional["Session"]:
@@ -193,7 +192,7 @@ class Session:
     
     def _update_active_link(self) -> None: SessionManager.set_active_session(self.config, self.session_id)
 
-    def record_turn_usage(self, usage: Dict[str, Any]) -> None:
+    def record_turn_usage(self, usage: Dict[str, Any], conversation: Optional[List[Dict[str, Any]]] = None) -> None:
         import time
 
         prompt_tokens = usage.get("prompt_tokens", 0)
@@ -219,9 +218,13 @@ class Session:
             # This is the accurate cumulative count (not input + output, which double-counts)
             self.total_tokens = self.turn_usage[-1].get("total_tokens", self.input_tokens + self.output_tokens)
 
-        # Also record detailed per-message breakdown via context analyzer
+        # Also record detailed per-message breakdown via context analyzer.
+        # An optional conversation snapshot may be provided by the caller to
+        # align the analyzer's message bookkeeping with the exact prompt of
+        # the recorded model call (defaults to the current conversation state).
         if self.context_analyzer is None: self.context_analyzer = ContextAnalyzer(self)
-        self.context_analyzer.record_turn(usage, self.conversation.copy())
+        if conversation is None: conversation = self.conversation.copy()
+        self.context_analyzer.record_turn(usage, conversation)
     
     def _initialize(self) -> None:
         self._load_skill_registry()
@@ -274,10 +277,10 @@ class Session:
                 if result: resolved_context.update(result)
             
             except Exception as e:
-                print(f"An error occurred while resolving variables from {resolver_class}. This resolver was skipped.")
+                RNS.log(f"An error occurred while resolving variables from {resolver_class}. This resolver was skipped.", RNS.LOG_ERROR)
                 RNS.trace_exception(e)
 
-        sysprompt_key = self.config.model["sysprompt"].replace(".jinja", "")
+        sysprompt_key = self.get_model_config()["sysprompt"].replace(".jinja", "")
         if not sysprompt_key in resolved_context["templates"]: raise KeyError("System prompt template \"{sysprompt}.jinja\" not resolvable")
         else:
             system_template    = self.jinja.from_string(resolved_context["templates"][sysprompt_key])
@@ -396,62 +399,6 @@ class Session:
 
         return session
     
-    def _display_resume_context(self) -> None:
-        import shutil
-        
-        # Header
-        print(f"\n{'─' * 60}")
-        print(f"  Resuming Session: {self.session_name or self.session_id[:8]}...")
-        print(f"{'─' * 60}")
-        
-        # Metadata
-        msg_count = len([m for m in self.conversation if m.get("role") in ("user", "assistant")])
-        tool_count = self.tool_call_count
-
-        token_info = f"Tokens: {self.total_tokens:,}" if self.total_tokens else "Tokens: -"
-        print(f"  Messages: {msg_count} | {token_info} | Tools: {tool_count} | Turns: {self.turn_count}")
-        
-        # Working directory warning
-        current_dir = Path.cwd()
-        if current_dir != self.working_dir:
-            print(f"\n  ⚠ Working directory differs!")
-            print(f"    Session: {self.working_dir}")
-            print(f"    Current: {current_dir}")
-        
-        # Recent context
-        non_system_msgs = [m for m in self.conversation if m.get("role") != "system"]
-        
-        if len(non_system_msgs) > self.CONTEXT_PREVIEW_MESSAGES:
-            skipped = len(non_system_msgs) - self.CONTEXT_PREVIEW_MESSAGES
-            print(f"\n  (... {skipped} previous messages)")
-        
-        # Show recent messages
-        recent = non_system_msgs[-self.CONTEXT_PREVIEW_MESSAGES:]
-        for msg in recent:
-            role = msg.get("role", "unknown")
-            content = str(msg.get("content", ""))
-            tool_calls = msg.get("tool_calls", [])
-            
-            if role == "user":
-                preview = content[:100] + "..." if len(content) > 100 else content
-                print(f"\n  [You]: {preview}")
-            
-            elif role == "assistant":
-                if tool_calls:
-                    for tc in tool_calls:
-                        fn = tc.get("function", {})
-                        name = fn.get("name", "unknown")
-                        print(f"\n  [Tool]: {name}")
-                elif content:
-                    preview = content[:100].replace('\n', ' ') + "..." if len(content) > 100 else content
-                    print(f"\n  [lc]: {preview}")
-            
-            elif role == "tool":
-                result_preview = content[:80].replace('\n', ' ') + "..." if len(content) > 80 else content
-                print(f"  → {result_preview}")
-        
-        print(f"\n{'─' * 60}\n")
-    
     def _load_toolkits(self) -> Dict[str, Any]:
         from lc.tools import Filesystem, Shell, Cryptography
         from lc.toolloader import ToolLoader
@@ -490,6 +437,9 @@ class Session:
         
         return tool_dirs
     
+    def get_model_config(self, model_name: Optional[str] = None):
+        return self.config.get_model_config(model_name or self.model_override)
+
     def _create_model_backend(self, force_mock: bool = False, model_name: Optional[str] = None):
         # CLI override takes precedence, then explicit parameter, then session override
         target_model = model_name or self.model_override
@@ -557,9 +507,7 @@ class Session:
             RNS.log(f"Could not remove session lock {lockfile_path}, the contained exception was: {e}", RNS.LOG_ERROR)
             self.degraded = True
 
-    def execute(self, command: str, gate_level: Optional[int] = None, can_prompt: bool = False, output_mode: str = "tty",
-                stdin_context: Optional[str] = None) -> ExecutionResult:
-
+    def execute(self, command: str, gate_level: Optional[int] = None, stdin_context: Optional[str] = None) -> ExecutionResult:
         pid = self._lock()
         if not pid == self.SESSION_IDLE: return ExecutionResult(success=False, error=f"Session in execution and locked by PID {pid}")
         else:
@@ -567,17 +515,16 @@ class Session:
             self.conversation.append({"role": "user", "content": command})
 
             shifted, shift_msg = self._check_and_shift_context()
-            if shifted: RNS.log(f"Context shift performed: {shift_msg}", RNS.LOG_INFO)
+            if shifted:
+                RNS.log(f"Context shift performed: {shift_msg}", RNS.LOG_INFO)
+                if self.control_plane: self.control_plane.event_context_shifted(shift_msg)
 
             try:
                 model_backend = self._create_model_backend()
                 toolkits = self._load_toolkits()
 
-                agent = Agent(session=self, model_backend=model_backend, toolkits=toolkits, gate_level=gate_level, can_prompt=can_prompt,
-                              output_mode=output_mode, disable_markdown=self._disable_markdown)
-
-                if self._is_interactive: agent.renderer.output_trail = ""
-
+                if not self.control_plane: raise SystemError("No control plane available, cannot execute")
+                agent  = Agent(session=self, model_backend=model_backend, toolkits=toolkits, gate_level=gate_level)
                 output = agent.run_turn(command, checkpoint_callback=self.save)
 
                 self.turn_count += 1
@@ -587,8 +534,181 @@ class Session:
 
             except Exception as e: return ExecutionResult(success=False, error=str(e))
             finally: self._unlock()
+
+    def _handle_direct_audio(self, audio_base64: str, gate_level: Optional[int] = None) -> None:
+        try:
+            target_model = self.model_override
+            model_config = self.config.get_model_config(target_model)
+            if not model_config.get("audio", False):
+                self.conversation.append( {"role": "user", "content": [ {"type": "text", "text": "[Direct voice/audio input]\nUnsupported modality, no data available"} ] })
+            else:
+                self.conversation.append( {"role": "user", "content": [ {"type": "text", "text": "[Direct voice/audio input]"},
+                                                                        {"type": "input_audio", "input_audio": {"data": audio_base64}} ] })
+            shifted, shift_msg = self._check_and_shift_context()
+            if shifted: RNS.log(f"Context shift performed: {shift_msg}", RNS.LOG_INFO)
+
+            model_backend = self._create_model_backend()
+            toolkits = self._load_toolkits()
+
+            if not self.control_plane: raise SystemError("No control plane available, cannot execute")
+            agent  = Agent(session=self, model_backend=model_backend, toolkits=toolkits, gate_level=gate_level)
+            output = agent.run_turn("", checkpoint_callback=self.save)
+
+            self.turn_count += 1
+            self.save()
+
+        except Exception as e:
+            print(f"\nError: {e}", file=sys.stderr)
+
+    def drop_messages(self, n: int = 1, dry_run: bool = False) -> List[Dict[str, Any]]:
+        if n < 1: raise ValueError(f"Number of messages to drop must be at least 1, got {n}")
+
+        non_system = [m for m in self.conversation if m.get("role") != "system"]
+        if n > len(non_system): raise ValueError(f"Cannot drop {n} message(s), only {len(non_system)} available before the system prompt")
+
+        drop_start = len(self.conversation)
+        pending_tool_call_ids = set()
+        dropped = 0
+        i = len(self.conversation) - 1
+
+        while i >= 0 and dropped < n:
+            msg = self.conversation[i]
+            if msg.get("role") == "system":
+                i -= 1
+                continue
+
+            drop_start = i
+            dropped += 1
+
+            if msg.get("role") == "tool":
+                tool_call_id = msg.get("tool_call_id")
+                if tool_call_id: pending_tool_call_ids.add(tool_call_id)
+
+            elif msg.get("role") == "assistant":
+                tool_calls = msg.get("tool_calls") or []
+                ids = {tc.get("id") for tc in tool_calls if tc.get("id")}
+                if ids: pending_tool_call_ids -= ids
+
+            i -= 1
+
+        # Expand the range backwards until every dropped tool result has its
+        # referencing assistant message (and thus its full exchange) included.
+        while pending_tool_call_ids and i >= 0:
+            msg = self.conversation[i]
+            if msg.get("role") == "assistant":
+                ids = {tc.get("id") for tc in (msg.get("tool_calls") or []) if tc.get("id")}
+                if ids & pending_tool_call_ids:
+                    drop_start = i
+                    pending_tool_call_ids -= ids
+            i -= 1
+
+        if pending_tool_call_ids:
+            RNS.log(f"Drop left {len(pending_tool_call_ids)} unresolved tool call reference(s); conversation was already malformed", RNS.LOG_WARNING)
+
+        candidates = self.conversation[drop_start:]
+
+        if not dry_run:
+            if self.context_shift_manager is not None:
+                try:
+                    backup_path = self.context_shift_manager._create_backup()
+                    if backup_path: RNS.log(f"Session backed up to {backup_path.name} before drop", RNS.LOG_DEBUG)
+                except Exception as e: RNS.log(f"Could not create session backup before drop: {e}", RNS.LOG_ERROR)
+
+            del self.conversation[drop_start:]
+
+            if self.context_analyzer is not None:
+                self.context_analyzer.rebuild_indices_after_drop(drop_start)
+                self.input_tokens = self.context_analyzer.recalculate_from_messages(self.conversation)
+                self.context_analyzer._last_conversation_length = len(self.conversation)
+                self.context_analyzer._last_prompt_tokens = self.input_tokens
+
+            self.rebuild_loaded_skills()
+            self.save()
+
+        return candidates
+
+    def _context_limit(self) -> int:
+        try: return self.get_model_config().get("context_limit", 128000)
+        except Exception: return 128000
     
-    def run_interactive(self, gate_level: Optional[int] = None, can_prompt: bool = True, output_mode: str = "tty") -> int:
+    ######################
+    # Persistent daemon  #
+    ######################
+
+    def run_persistent(self, gate_level: Optional[int] = None) -> int:
+        # TODO: Implement
+        return 0
+
+    ###################################
+    # Direct command-line interaction #
+    ###################################
+
+    def _display_resume_context(self) -> None:
+        import shutil
+        
+        # Header
+        print(f"Resuming Session: {self.session_name or self.session_id}...\n")
+        
+        # Metadata
+        msg_count = len([m for m in self.conversation if m.get("role") in ("user", "assistant")])
+        tool_count = self.tool_call_count
+
+        if self.config.display.get("token_stats", True) and self.total_tokens:
+            token_info = f" | Tokens: {self.total_tokens:,} ({self.input_tokens:,} in / {self.output_tokens:,} out)"
+            print(f" Messages: {msg_count}{token_info} | Tools: {tool_count} | Turns: {self.turn_count}")
+            print(f" Context: {TTYRenderer._token_stats_line(self, formatting=False)}")
+        else:
+            print(f" Messages: {msg_count} | Tools: {tool_count} | Turns: {self.turn_count}")
+        
+        # Working directory warning
+        current_dir = Path.cwd()
+        if current_dir != self.working_dir:
+            print(f"\n ⚠ Working directory differs!")
+            print(  f"    Session: {self.working_dir}")
+            print(  f"    Current: {current_dir}")
+        
+        # Recent context
+        non_system_msgs = [m for m in self.conversation if m.get("role") != "system"]
+        
+        if len(non_system_msgs) > self.CONTEXT_PREVIEW_MESSAGES:
+            skipped = len(non_system_msgs) - self.CONTEXT_PREVIEW_MESSAGES
+            print(f"\n (... {skipped} previous messages)")
+        
+        # Show recent messages
+        recent = non_system_msgs[-self.CONTEXT_PREVIEW_MESSAGES:]
+        for msg in recent:
+            role = msg.get("role", "unknown")
+            content = str(msg.get("content", ""))
+            tool_calls = msg.get("tool_calls", [])
+            mlim = 64
+            
+            if role == "user":
+                preview = content[:mlim] + "..." if len(content) > mlim else content
+                print(f" [You]: {preview}")
+            
+            elif role == "assistant":
+                if tool_calls:
+                    for tc in tool_calls:
+                        fn = tc.get("function", {})
+                        name = fn.get("name", "unknown")
+                        print(f" [Tool]: {name}")
+                elif content:
+                    preview = content[:mlim].replace('\n', ' ') + "..." if len(content) > mlim else content
+                    print(f" [lc]: {preview}")
+            
+            elif role == "tool":
+                result_preview = content[:mlim].replace('\n', ' ') + "..." if len(content) > mlim else content
+                print(f"  → {result_preview}")
+
+        print()
+
+    def run_interactive(self, gate_level: Optional[int] = None) -> int:
+        # Calibrate printed character widths
+        self.control_plane.calibrate_widths()
+
+        # Probe graphics capability and cell metrics
+        self.control_plane.probe_display()
+
         if self._is_resumed: self._display_resume_context()
         self._is_interactive = True
 
@@ -604,26 +724,41 @@ class Session:
         
         while True:
             try:
-                editor = InlineEditor(history_file=history_path)
+                if self.control_plane.transcription_enabled: transcription_config = self.get_model_config()
+                else:                                        transcription_config = None
+
+                if transcription_config:
+                    transcribe_callback = lambda path: self._create_model_backend().transcribe_speech(path)
+                else: transcribe_callback = None
+
+                editor = InlineEditor(history_file=history_path, transcription_config=transcription_config, transcribe_callback=transcribe_callback)
                 print(TTYRenderer.RESET, end="")
                 user_input = editor.read("lc> ").strip()
 
-                if not user_input:
-                    print()
-                    break
-                else: print()
+                if hasattr(editor, "captured_audio") and editor.captured_audio:
+                    self._handle_direct_audio(editor.captured_audio, gate_level=gate_level)
+                    editor.captured_audio = None
+                    if self.config.display.get("token_stats", True) and self.total_tokens: print(f"\n{TTYRenderer._token_stats_line(self)}")
+                    print(f"\n")
+                    continue
+
+                if not user_input: print(); break
+                else:              print()
                 
-                if user_input.lower() in ("exit", "quit"):
-                    print()
-                    break
+                if   user_input.lower() in ("exit", "quit"): print(); break
+                elif user_input.startswith("/"): self.control_plane.handle_command(user_input[1:])
+                else:
+                    result = self.execute(user_input, gate_level=gate_level)
+                    if result.error: print(f"\nError: {result.error}", file=sys.stderr)
+                    else:
+                        if self.config.display.get("token_stats", True) and self.total_tokens: print(f"\n\n{TTYRenderer._token_stats_line(self)}")
+                        else: print(f"\n")
                 
-                result = self.execute(user_input, gate_level=gate_level, can_prompt=can_prompt)
-                if result.error: print(f"\nError: {result.error}", file=sys.stderr)
-                else: print(f"\n")
-                
-            except KeyboardInterrupt: print("\nUse 'exit' to quit.")
+            except KeyboardInterrupt: pass
             except EOFError:
                 print()
                 break
+
+        self.control_plane.cleanup()
         
         return 0

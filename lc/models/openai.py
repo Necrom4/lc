@@ -4,11 +4,13 @@ import RNS
 import json
 import time
 import socket
+import os
 import urllib.request
 import urllib.error
 from typing import List, Dict, Any, Optional, Callable
 
-from lc.agent import ModelBackend
+from lc.models import ModelBackend
+from lc.models.base import InterruptedGeneration
 
 
 class OpenAIBackend(ModelBackend):
@@ -18,11 +20,29 @@ class OpenAIBackend(ModelBackend):
     
     def __init__(self, config: Dict[str, Any]):
         self.config = config
+
+        # Shared base parameters
         self.base_url = config.get("base_url", "http://localhost:1234/v1")
         self.model = config.get("model", "local-model")
         self.api_key = config.get("api_key", "")
         self.temperature = config.get("temperature", 0.7)
+
+        # LLM/completion parameters
         self.max_tokens = config.get("max_tokens", 32768)
+        self.preserve_thinking = config.get("preserve_thinking", False)
+
+        # Audio parameters
+        self.speech_url = config.get("speech_url", "http://localhost:1234/v1")
+        self.speech_model = config.get("speech_model", "local-speech-model")
+        self.voice = config.get("voice", "default")
+        self.speed = config.get("speed", 1.0)
+        self.voice_response_format = config.get("voice_response_format", "opus")
+        self.voice_language = config.get("voice_language", None)
+
+        # Transcription parameters
+        self.transcription_url = config.get("transcription_url")
+        self.transcription_model = config.get("transcription_model")
+        self.transcription_language = config.get("transcription_language", "en")
     
     def complete(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None, chunk_callback: Optional[callable] = None) -> Dict[str, Any]:
         return self._complete(messages, tools, chunk_callback)
@@ -42,7 +62,8 @@ class OpenAIBackend(ModelBackend):
             
             # Remove reasoning_content from historical turns (at or before last user message)
             # Preserve reasoning_content only within the current assistant flow (after last user)
-            if i <= last_user_idx:
+            # Unless preserve_thinking is enabled for the model
+            if i <= last_user_idx and not self.preserve_thinking:
                 clean_msg.pop("reasoning_content", None)
             
             # Handle assistant messages with tool_calls
@@ -68,6 +89,8 @@ class OpenAIBackend(ModelBackend):
                         if isinstance(part, dict) and "type" in part:
                             if part["type"] == "text" and "text" in part: valid_parts.append(part)
                             elif part["type"] == "image_url" and "image_url" in part: valid_parts.append(part)
+                            elif part["type"] == "input_video" and "input_video" in part: valid_parts.append(part)
+                            elif part["type"] == "input_audio" and "input_audio" in part: valid_parts.append(part)
                     
                     clean_msg["content"] = valid_parts if valid_parts else "[Invalid content]"
                 
@@ -109,7 +132,14 @@ class OpenAIBackend(ModelBackend):
                     "temperature": self.temperature,
                     "max_tokens": self.max_tokens,
                     "stream": chunk_callback is not None }
-        
+
+        # Request usage statistics in the stream. The OpenAI-compatible API
+        # does not include usage in streamed responses unless explicitly
+        # requested via stream_options.include_usage. Newer llama.cpp builds
+        # emit a final chunk carrying usage when this is set.
+        if chunk_callback is not None:
+            payload["stream_options"] = { "include_usage": True }
+
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
@@ -193,61 +223,70 @@ class OpenAIBackend(ModelBackend):
 
         chunk_callback("status", "request_sent")
         
-        for line in response:
-            line = line.decode('utf-8').strip()
-            if not line: continue
-            
-            if line.startswith('data: '):
-                data_str = line[6:]
-                if data_str == '[DONE]': break
+        try:
+            for line in response:
+                line = line.decode('utf-8').strip()
+                if not line: continue
                 
-                try: data = json.loads(data_str)
-                except json.JSONDecodeError: continue
-                
-                choices = data.get("choices", [])
-                if not choices: continue
-                
-                choice = choices[0]
-                delta = choice.get("delta", {})
-                
-                # Content chunks
-                if delta.get("content"):
-                    content_delta = delta["content"]
-                    accumulated_content += content_delta
-                    chunk_callback("content", content_delta)
-                # Reasoning content chunks
-                if delta.get("reasoning_content"):
-                    reasoning_delta = delta["reasoning_content"]
-                    accumulated_reasoning += reasoning_delta
-                    chunk_callback("reasoning", reasoning_delta )
-                
-                # Tool call chunks
-                if delta.get("tool_calls"):
-                    tool_calls_delta = delta["tool_calls"]
-                    for tc_delta in tool_calls_delta:
-                        index = tc_delta.get("index")
-                        
-                        if index not in tool_calls_by_index:
-                            tool_calls_by_index[index] = { "id": tc_delta.get("id"),
-                                                           "type": tc_delta.get("type"),
-                                                           "function": {"name": "", "arguments": ""} }
-                        
-                        accumulated_tool_call = tool_calls_by_index[index]
-                        
-                        # Merge id and type if present
-                        if tc_delta.get("id"): accumulated_tool_call["id"] = tc_delta["id"]
-                        if tc_delta.get("type"): accumulated_tool_call["type"] = tc_delta["type"]
-                        
-                        # Merge function fields
-                        if "function" in tc_delta:
-                            func = tc_delta["function"]
-                            if func.get("name"): accumulated_tool_call["function"]["name"] += func["name"]
-                            if func.get("arguments"): accumulated_tool_call["function"]["arguments"] += func["arguments"]
+                if line.startswith('data: '):
+                    data_str = line[6:]
+                    if data_str == '[DONE]': break
+                    
+                    try: data = json.loads(data_str)
+                    except json.JSONDecodeError: continue
+                    
+                    # Capture usage if present. The usage-bearing final chunk
+                    # carries an empty choices array, so this must happen before
+                    # the choices guard below.
+                    if "usage" in data: final_usage = data["usage"]
+                    
+                    choices = data.get("choices", [])
+                    if not choices: continue
+                    
+                    choice = choices[0]
+                    delta = choice.get("delta", {})
+                    
+                    # Content chunks
+                    if delta.get("content"):
+                        content_delta = delta["content"]
+                        accumulated_content += content_delta
+                        chunk_callback("content", content_delta)
+                    # Reasoning content chunks
+                    if delta.get("reasoning_content"):
+                        reasoning_delta = delta["reasoning_content"]
+                        accumulated_reasoning += reasoning_delta
+                        chunk_callback("reasoning", reasoning_delta )
+                    
+                    # Tool call chunks
+                    if delta.get("tool_calls"):
+                        tool_calls_delta = delta["tool_calls"]
+                        for tc_delta in tool_calls_delta:
+                            index = tc_delta.get("index")
+                            
+                            if index not in tool_calls_by_index:
+                                tool_calls_by_index[index] = { "id": tc_delta.get("id"),
+                                                               "type": tc_delta.get("type"),
+                                                               "function": {"name": "", "arguments": ""} }
+                            
+                            accumulated_tool_call = tool_calls_by_index[index]
+                            
+                            # Merge id and type if present
+                            if tc_delta.get("id"): accumulated_tool_call["id"] = tc_delta["id"]
+                            if tc_delta.get("type"): accumulated_tool_call["type"] = tc_delta["type"]
+                            
+                            # Merge function fields
+                            if "function" in tc_delta:
+                                func = tc_delta["function"]
+                                if func.get("name"): accumulated_tool_call["function"]["name"] += func["name"]
+                                if func.get("arguments"): accumulated_tool_call["function"]["arguments"] += func["arguments"]
 
-                    chunk_callback("tool_call", None)
-                
-                # Store usage if present (usually in final chunk)
-                if "usage" in data: final_usage = data["usage"]
+                        chunk_callback("tool_call", None)
+
+        except KeyboardInterrupt:
+            try: response.close()
+            except Exception: pass
+            raise InterruptedGeneration(content=accumulated_content, reasoning_content=accumulated_reasoning,
+                                        tool_calls=list(tool_calls_by_index.values())) from None
 
         RNS.log("Inference request succeeded", RNS.LOG_DEBUG)
 
@@ -265,3 +304,173 @@ class OpenAIBackend(ModelBackend):
                                                        "completion_tokens": final_usage.get("completion_tokens", 0),
                                                        "total_tokens":      final_usage.get("total_tokens", 0) }
         return result
+
+    def synthesize_speech(self, text: str) -> Dict[str, Any]:
+        attempts_left = self.REQUEST_TRIES
+
+        # Determine endpoint
+        endpoint = self.speech_url or self.base_url
+        if not endpoint: return {"success": False, "audio": None, "format": None, "error": "No speech_url or base_url configured"}
+
+        endpoint = endpoint.rstrip("/")
+        if endpoint.endswith("/v1/audio/speech"): url = endpoint
+        elif endpoint.endswith("/v1"):            url = f"{endpoint}/audio/speech"
+        else:                                     url = f"{endpoint}/v1/audio/speech"
+
+        payload = { "model": self.speech_model, "input": text, "voice": self.voice,
+                    "response_format": self.voice_response_format, "speed": self.speed }
+
+        if self.voice_language: payload["language"] = self.voice_language
+
+        payload_json = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+        headers = { "Content-Type": "application/json", "Content-Length": str(len(payload_json)) }
+        if self.api_key: headers["Authorization"] = f"Bearer {self.api_key}"
+
+        while attempts_left:
+            attempts_left -= 1
+            try:
+                RNS.log("Sending speech synthesis request", RNS.LOG_DEBUG)
+
+                old_timeout = socket.getdefaulttimeout()
+                socket.setdefaulttimeout(self.CONNECT_TIMEOUT)
+                try:
+                    req = urllib.request.Request(url, data=payload_json, headers=headers, method="POST")
+                    response = urllib.request.urlopen(req, timeout=self.READ_TIMEOUT)
+                finally: socket.setdefaulttimeout(old_timeout)
+
+                audio_data = response.read()
+                if not audio_data: return {"success": False, "audio": None, "format": None, "error": "Server returned empty audio data"}
+
+                RNS.log("Speech synthesis request succeeded", RNS.LOG_DEBUG)
+                return { "success": True, "audio": audio_data,
+                         "format": self.voice_response_format, "error": None }
+
+            except urllib.error.HTTPError as e:
+                RNS.log(f"HTTP error {e.code} during speech synthesis: {e.reason}", RNS.LOG_ERROR)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech synthesis in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+            except urllib.error.URLError as e:
+                RNS.log(f"Connection error during speech synthesis: {e.reason}", RNS.LOG_ERROR)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech synthesis in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+            except Exception as e:
+                RNS.log(f"Error during speech synthesis: {e}", RNS.LOG_ERROR)
+                RNS.trace_exception(e)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech synthesis in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+        return {"success": False, "audio": None, "format": None, "error": "Speech synthesis request failed"}
+
+    def transcribe_speech(self, audio_path: str) -> Dict[str, Any]:
+        attempts_left = self.REQUEST_TRIES
+
+        endpoint = self.transcription_url or self.base_url
+        if not endpoint: return {"success": False, "text": None, "error": "No transcription_url or base_url configured"}
+
+        endpoint = endpoint.rstrip("/")
+        if endpoint.endswith("/v1/audio/transcriptions"): url = endpoint
+        elif endpoint.endswith("/v1"):                    url = f"{endpoint}/audio/transcriptions"
+        else:                                             url = f"{endpoint}/v1/audio/transcriptions"
+
+        model = self.transcription_model or "whisper"
+
+        # Determine MIME type from extension
+        ext = os.path.splitext(audio_path)[1].lower()
+        if   ext == ".opus":           mimetype = "audio/opus"
+        elif ext in (".mp3", ".mpeg"): mimetype = "audio/mpeg"
+        elif ext == ".wav":            mimetype = "audio/wav"
+        elif ext == ".ogg":            mimetype = "audio/ogg"
+        elif ext == ".m4a":            mimetype = "audio/m4a"
+        elif ext == ".webm":           mimetype = "audio/webm"
+        elif ext == ".mp4":            mimetype = "audio/mp4"
+        else:                          mimetype = "application/octet-stream"
+
+        # Read audio data
+        try:
+            with open(audio_path, "rb") as f: audio_data = f.read()
+        except Exception as e: return {"success": False, "text": None, "error": f"Failed to read audio file: {e}"}
+
+        # Build multipart/form-data body
+        boundary = "----lcBoundary"
+        body_parts = []
+
+        body_parts.append(f"--{boundary}\r\n".encode())
+        filename_bytes = os.path.basename(audio_path).encode("utf-8")
+        body_parts.append(b'Content-Disposition: form-data; name="file"; filename="' + filename_bytes + b'"\r\n')
+        body_parts.append(f"Content-Type: {mimetype}\r\n\r\n".encode())
+        body_parts.append(audio_data)
+        body_parts.append(b"\r\n")
+
+        body_parts.append(f"--{boundary}\r\n".encode())
+        body_parts.append(b'Content-Disposition: form-data; name="model"\r\n\r\n')
+        body_parts.append(model.encode())
+        body_parts.append(b"\r\n")
+
+        if self.transcription_language and self.transcription_language != "auto":
+            body_parts.append(f"--{boundary}\r\n".encode())
+            body_parts.append(b'Content-Disposition: form-data; name="language"\r\n\r\n')
+            body_parts.append(self.transcription_language.encode())
+            body_parts.append(b"\r\n")
+
+        body_parts.append(f"--{boundary}--\r\n".encode())
+        body = b"".join(body_parts)
+
+        headers = { "Content-Type": f"multipart/form-data; boundary={boundary}",
+                    "Content-Length": str(len(body)) }
+
+        if self.api_key: headers["Authorization"] = f"Bearer {self.api_key}"
+
+        while attempts_left:
+            attempts_left -= 1
+            try:
+                RNS.log("Sending speech transcription request", RNS.LOG_DEBUG)
+
+                old_timeout = socket.getdefaulttimeout()
+                socket.setdefaulttimeout(self.CONNECT_TIMEOUT)
+                try:
+                    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+                    response = urllib.request.urlopen(req, timeout=self.READ_TIMEOUT)
+                finally: socket.setdefaulttimeout(old_timeout)
+
+                response_body = response.read().decode("utf-8")
+                result = json.loads(response_body)
+                text = result.get("text", "").strip()
+
+                if not text: return {"success": False, "text": None, "error": "Transcription returned empty text"}
+
+                RNS.log("Speech transcription request succeeded", RNS.LOG_DEBUG)
+                return {"success": True, "text": text, "error": None}
+
+            except urllib.error.HTTPError as e:
+                error_body = e.read().decode("utf-8") if e.fp else ""
+                RNS.log(f"HTTP error {e.code} during speech transcription: {error_body}", RNS.LOG_ERROR)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech transcription in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+            except urllib.error.URLError as e:
+                RNS.log(f"Connection error during speech transcription: {e.reason}", RNS.LOG_ERROR)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech transcription in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+            except Exception as e:
+                RNS.log(f"Error during speech transcription: {e}", RNS.LOG_ERROR)
+                RNS.trace_exception(e)
+                if attempts_left:
+                    backoff = self.REQUEST_TRIES - attempts_left + 1
+                    RNS.log(f"Retrying speech transcription in {RNS.prettytime(backoff)}", RNS.LOG_ERROR)
+                    time.sleep(backoff)
+
+        return {"success": False, "text": None, "error": "Speech transcription request failed"}

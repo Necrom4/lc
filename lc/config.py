@@ -65,15 +65,24 @@ class Config:
             if not data.get("logging",   {}).get("level",        None): data["logging"]["level"]                = 4
             if not data.get("session",   {}).get("lock_timeout", None): data["session"]["lock_timeout"]         = 10800
             
-            if not "global_history"  in data.get("session", {}): data["session"]["global_history"]  = True
-            if not "user_skills"     in data.get("loading", {}): data["loading"]["user_skills"]     = True
-            if not "user_tools"      in data.get("loading", {}): data["loading"]["user_tools"]      = True
-            if not "user_quirks"     in data.get("loading", {}): data["loading"]["user_quirks"]     = True
-            if not "project_skills"  in data.get("loading", {}): data["loading"]["project_skills"]  = False
-            if not "project_tools"   in data.get("loading", {}): data["loading"]["project_tools"]   = False
-            if not "show_reasoning"  in data.get("display", {}): data["display"]["show_reasoning"]  = False
-            if not "stream_output"   in data.get("display", {}): data["display"]["stream_output"]   = True
-            if not "render_markdown" in data.get("display", {}): data["display"]["render_markdown"] = True
+            if not "global_history"    in data.get("session", {}): data["session"]["global_history"]    = True
+            if not "user_skills"       in data.get("loading", {}): data["loading"]["user_skills"]       = True
+            if not "user_tools"        in data.get("loading", {}): data["loading"]["user_tools"]        = True
+            if not "user_quirks"       in data.get("loading", {}): data["loading"]["user_quirks"]       = True
+            if not "project_skills"    in data.get("loading", {}): data["loading"]["project_skills"]    = False
+            if not "project_tools"     in data.get("loading", {}): data["loading"]["project_tools"]     = False
+            if not "show_reasoning"    in data.get("display", {}): data["display"]["show_reasoning"]    = False
+            if not "stream_output"     in data.get("display", {}): data["display"]["stream_output"]     = True
+            if not "render_markdown"   in data.get("display", {}): data["display"]["render_markdown"]   = True
+            if not "token_stats"       in data.get("display", {}): data["display"]["token_stats"]       = True
+            if not "tts"               in data.get("display", {}): data["display"]["tts"]               = False
+            if not "stt"               in data.get("display", {}): data["display"]["stt"]               = False
+            if not "player_backend"    in data.get("display", {}): data["display"]["player_backend"]    = "lxst"
+            if not "width_calibration" in data.get("display", {}): data["display"]["width_calibration"] = "auto"
+            if not "ambiguous_width"   in data.get("display", {}): data["display"]["ambiguous_width"]   = "narrow"
+            if not "table_mode"        in data.get("display", {}): data["display"]["table_mode"]        = "full"
+            if not "images"            in data.get("display", {}): data["display"]["images"]            = "auto"
+            if not "image_size_limit"  in data.get("display", {}): data["display"]["image_size_limit"]  = 8
 
             if not data["stdin"].get("max_text_bytes", {}):   data["stdin"]["max_text_bytes"]   = 16384
             if not data["stdin"].get("max_binary_bytes", {}): data["stdin"]["max_binary_bytes"] = 512
@@ -120,11 +129,28 @@ class Config:
             configured_models = data.get("models", {})
             for model in [m for m in configured_models if not m in models_args]:
                 model_data = ConfigObj(configured_models[model], configspec=model_spec, write_empty_values=True)
-                if not model_data.get("sysprompt", False): model_data["sysprompt"] = "system.jinja"
-                if not model_data.get("api_key",   False): model_data["api_key"]   = ""
-                if not model_data.get("vision",    False): model_data["vision"]    = False
-                if not model_data.get("quirks",    False): model_data["quirks"]    = []
-                if isinstance(model_data["quirks"], str):  model_data["quirks"]    = [model_data["quirks"]]
+                if not model_data.get("sysprompt",              False): model_data["sysprompt"]              = "system.jinja"
+                if not model_data.get("api_key",                False): model_data["api_key"]                = ""
+                if not model_data.get("vision",                 False): model_data["vision"]                 = False
+                if not model_data.get("image_size_limit",       False): model_data["image_size_limit"]       = 50
+                if not model_data.get("video",                  False): model_data["video"]                  = False
+                if not model_data.get("video_size_limit",       False): model_data["video_size_limit"]       = 50
+                if not model_data.get("audio",                  False): model_data["audio"]                  = False
+                if not model_data.get("audio_size_limit",       False): model_data["audio_size_limit"]       = 50
+                if not model_data.get("preserve_thinking",      False): model_data["preserve_thinking"]      = False
+                if not model_data.get("quirks",                 False): model_data["quirks"]                 = []
+                if not model_data.get("speech_url",             False): model_data["speech_url"]             = None
+                if not model_data.get("speech_model",           False): model_data["speech_model"]           = None
+                if not model_data.get("voice",                  False): model_data["voice"]                  = "default"
+                if not model_data.get("autospeak",              False): model_data["autospeak"]              = True
+                if not model_data.get("speed",                  False): model_data["speed"]                  = 1.0
+                if not model_data.get("voice_language",         False): model_data["voice_language"]         = "en"
+                if not model_data.get("voice_format",           False): model_data["voice_format"]           = "opus"
+                if not model_data.get("voice_gain",             False): model_data["voice_gain"]             = 0.0
+                if not model_data.get("transcription_url",      False): model_data["transcription_url"]      = None
+                if not model_data.get("transcription_model",    False): model_data["transcription_model"]    = None
+                if not model_data.get("transcription_language", False): model_data["transcription_language"] = "en"
+                if isinstance(model_data["quirks"], str): model_data["quirks"] = [model_data["quirks"]]
 
                 model_validation = model_data.validate(Validator())
                 if not model_validation == True and is_invalid(model_validation):
@@ -241,11 +267,28 @@ model = string
 api_key = string
 sysprompt = string
 vision = boolean
+image_size_limit = integer
+video = boolean
+video_size_limit = integer
+audio = boolean
+audio_size_limit = integer
+preserve_thinking = boolean
 temperature = float
 max_tokens = integer
 context_limit = integer
 context_shift_factor = float
 quirks = list
+speech_url = string
+speech_model = string
+voice = string
+autospeak = boolean
+speed = float
+voice_gain = float
+voice_format = string
+voice_language = string
+transcription_url = string
+transcription_model = string
+transcription_language = string
 """
 
 CONFIG_SPEC = """
@@ -279,6 +322,14 @@ global_history = boolean
 [display]
 show_reasoning = boolean
 stream_output = boolean
+token_stats = boolean
+tts = boolean
+stt = boolean
+width_calibration = string
+ambiguous_width = string
+table_mode = string
+images = string
+image_size_limit = integer
 
 [stdin]
 max_text_bytes = integer
@@ -293,16 +344,38 @@ DEFAULT_CONFIG = """
   default = primary
 
   [[primary]]
+    # Base generation parameters
     backend = openai
     base_url = http://localhost:1234/v1
     model = local-model
     api_key =
     sysprompt = system.jinja
     vision = yes
+    image_size_limit = 50
+    video = no
+    video_size_limit = 50
+    audio = no
+    audio_size_limit = 50
+    preserve_thinking = no
     temperature = 0.7
     max_tokens = 32768
     context_limit = 200000
     context_shift_factor = 0.35
+
+    # Optional voice parameters
+    speech_url = http://localhost:1234/v1
+    speech_model = voice-model
+    voice = default
+    autospeak = yes
+    speed = 1.0
+    voice_gain = 0.0
+    voice_format = opus
+    voice_language = en
+
+    # Optional transcription parameters
+    transcription_url = http://localhost:1234/v1
+    transcription_model = transcription-model
+    transcription_language = en
 
 # Add more model configurations as needed:
 # [[fast-model]]
@@ -374,6 +447,37 @@ DEFAULT_CONFIG = """
   show_reasoning = no
   stream_output = yes
   render_markdown = yes
+  token_stats = yes
+  tts = no
+  stt = no
+
+  # Table rendering mode. You have the
+  # choice between "truncate" and "full".
+  table_mode = full
+
+  # Display markdown images as actual images
+  # in terminals that support the Kitty
+  # graphics protocol. "auto" probes the
+  # terminal, "on" forces output without
+  # probing, "off" renders placeholders.
+  images = auto
+
+  # Maximum image source file size, in MiB
+  image_size_limit = 8
+
+  # You can use "lxst" or "mplayer" as the
+  # audio playback engine.
+  player_backend = lxst
+
+  # Calibrate printed character widths against
+  # the connected terminal using cursor position
+  # reports. Can be "off" or "auto". Corrects
+  # emoji and symbol width discrepancies.
+  width_calibration = auto
+
+  # Printed width of East Asian "Ambiguous"
+  # characters. Can be "narrow" or "wide".
+  ambiguous_width = narrow
 
 [stdin]
   # Truncation limits for piped data.
@@ -409,9 +513,10 @@ I augment the user's capabilities by reading files, executing commands, writing 
 
 # Instructions
 
-Use the available tools and skills to help the user accomplish their tasks. When using tools:
+Use the available tools and skills to help the user accomplish their tasks:
 - Always check file contents before making modifications
 - Confirm destructive operations with the user when appropriate
 - For unpinned skill tools, call `skills.load_skill` first to get documentation
+- For responses, the output environment supports standard markdown rendering, including image tags
 - To access documentation about `lc` itself, you can invoke `lc --help`, `lc --readme`, `lc --guide`, `lc --examples` (get filesystem path to skill and tool example code) or `lc --docs` (for everything at once)
 """

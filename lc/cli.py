@@ -14,6 +14,7 @@ from importlib import resources as importlib_resources
 
 from lc.session import Session
 from lc.config import Config
+from lc.planes import TTYRenderer
 
 
 def create_argument_parser() -> argparse.ArgumentParser:
@@ -21,6 +22,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
     
     parser.add_argument("command", nargs="?", help="Natural language command to execute (omit for interactive mode if -i specified)")
     parser.add_argument("-i", "--interactive", action="store_true", help="Enter interactive mode after executing command (if any)")
+    parser.add_argument("-s", "--service", action="store_true", help="Enter service mode after executing command (if any)")
     parser.add_argument("-g", "--gate", type=int, metavar="LEVEL", help="Enable gating for operations at or above LEVEL (0-3)")
     parser.add_argument("-c", "--config", type=str, metavar="PATH", help="Path to configuration directory (default: ~/.lc or ~/.config/lc)")
     parser.add_argument("-r", "--resume", action="store_true", help="Resume previous session (implies -i)")
@@ -28,14 +30,20 @@ def create_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("-n", "--name", type=str, metavar="NAME", help="Name for new session (for easy reference later)")
     parser.add_argument("-m", "--model", type=str, metavar="NAME", help="Use named model configuration from config")
     parser.add_argument("-R", "--rebuild", action="store_true", help="Rebuild system prompt on resume (invalidates KV-cache, loads new skills, etc.)")
-    parser.add_argument("-l", "--list-sessions", action="store_true", help="List available sessions and exit")
-    parser.add_argument("-S", "--inspect-session", type=str, metavar="ID|PATH", help="Inspect session by ID/name or path to msgpack file")
-    parser.add_argument("-f", "--follow", action="store_true", help="Follow session updates (stream mode, use with --inspect-session)")
+    parser.add_argument("-l", "--sessions", action="store_true", help="List available sessions and exit")
+    parser.add_argument("-S", "--inspect", type=str, metavar="ID|PATH", help="Inspect session by ID/name or path to msgpack file")
+    parser.add_argument("-f", "--follow", action="store_true", help="Follow session updates (stream mode, use with --inspect)")
     parser.add_argument("-M", "--no-markdown", action="store_true", help="Disable markdown rendering, even if enabled in config")
+    parser.add_argument("-P", "--planes", action="store_true", help="List available control planes and exit")
+    parser.add_argument("-p", "--plane", type=str, metavar="PLANE", help="Desired control plane for service mode")
+    parser.add_argument("-d", "--detach", action="store_true", help="Detach and background in service mode")
+    parser.add_argument("-V", "--speak", nargs="?", const="-", metavar="PATH", help="Synthesize speech from file or stdin")
+    parser.add_argument("-D", "--render", nargs="?", const="-", metavar="PATH", help="Render markdown from file or stdin")
     parser.add_argument("--docs", action="store_true", help="Display essential documentation for lc")
     parser.add_argument("--readme", action="store_true", help="Display the readme")
     parser.add_argument("--guide", action="store_true", help="Display the guide")
     parser.add_argument("--examples", action="store_true", help="Display path to example skills and tools code")
+    parser.add_argument("--changelog", action="store_true", help="Display the changelog for lc")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose output")
     parser.add_argument("--version", action="version", version=f"%(prog)s {Session.get_version()}")
     
@@ -65,13 +73,17 @@ def list_sessions(config: Config) -> int:
         print("No sessions found.")
         return 0
     
-    print(f"{'Name':<20} {'ID':<36} {'Msgs':<6} {'Tokens':<10} {'Updated':<16} {'Directory'}")
-    print("-" * 120)
+    print(f"{'Session':<36} {'Msgs':<6} {'Tokens':<10} {'Updated':<16}")
+    print("-" * (36 + 1 + 6 + 1 + 10 + 1 + 16))
 
     for session in sessions:
-        session_name = session.get("name", "") or ""
-        name = session_name[:18]
-        sid = session.get("session_id", "")[:36]
+        # Show the session name if set, otherwise the session ID.
+        # Render width is capped at the full session ID length.
+        name = session.get("name") or ""
+        sid = session.get("session_id", "")
+        display = name or sid
+        if len(display) > 36: display = display[:35] + "…"
+
         msg_count = len([m for m in session.get("conversation", []) if m.get("role") in ("user", "assistant")])
         updated = session.get("updated_at", 0)
 
@@ -83,11 +95,9 @@ def list_sessions(config: Config) -> int:
         try:    time_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(updated))
         except: time_str = "unknown"
 
-        working_dir = session.get("working_dir", "")[:30]
-        print(f"{name:<20} {sid:<36} {msg_count:<6} {tokens_str:<10} {time_str:<16} {working_dir}")
+        print(f"{display:<36} {msg_count:<6} {tokens_str:<10} {time_str:<16}")
 
     return 0
-
 
 def _resolve_session_file(config: Config, session_ref: str) -> Optional[Path]:
     """Resolve session reference to file path."""
@@ -109,7 +119,6 @@ def _resolve_session_file(config: Config, session_ref: str) -> Optional[Path]:
         return named_file
     
     return None
-
 
 def follow_session(config: Config, session_ref: str, verbose: bool = True) -> int:
     """Stream session updates as they occur."""
@@ -168,7 +177,7 @@ def follow_session(config: Config, session_ref: str, verbose: bool = True) -> in
                     if not header_printed:
                         session_name = data.get("name")
                         session_id = data.get("session_id", "unknown")
-                        display_title = session_name or session_id[:8] + "..."
+                        display_title = session_name or session_id + "…"
                         
                         print(f"# Session: {display_title}")
                         print()
@@ -214,7 +223,8 @@ def follow_session(config: Config, session_ref: str, verbose: bool = True) -> in
                                     print(reasoning_content.lstrip().rstrip())
                                     print("```")
                                     print()
-                                print(text)
+                                if type(text) == str: print(text)
+                                else: print("Non-text data")
                                 print()
                             elif role == "tool":
                                 text = content or ""
@@ -224,15 +234,17 @@ def follow_session(config: Config, session_ref: str, verbose: bool = True) -> in
                                 print(f"**Call ID:** `{tool_call_id or 'unknown'}`")
                                 print()
                                 print("````")
-                                print(text.lstrip().rstrip())
+                                if type(text) == str: print(text.lstrip().rstrip())
+                                else: print("Non-text data")
                                 print("````")
                                 print()
                             elif role == "user":
                                 text = content or ""
                                 print(f"### Message {msg_num}: User")
                                 print()
-                                for line in text.splitlines():
-                                    print(f"> {line}")
+                                if not type(text) == str: print("> Non-text data")
+                                else:
+                                    for line in text.splitlines(): print(f"> {line}")
                                 print()
                         
                         sys.stdout.flush()
@@ -336,8 +348,7 @@ def follow_session(config: Config, session_ref: str, verbose: bool = True) -> in
     
     return 0
 
-
-def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", verbose: bool = True) -> int:
+def inspect_session(config: Config, session_ref: str, verbose: bool = True) -> int:
     from lc.session import SessionManager
     from RNS.vendor import umsgpack
     from pathlib import Path
@@ -373,14 +384,14 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
     
     # Format as markdown
     lines = []
-    is_pipe = output_mode == "pipe"
+    is_pipe = not sys.stdout.isatty()
     
     def add(line: str = ""): lines.append(line)
     
     # Header
     session_name = data.get("name")
     session_id = data.get("session_id", "unknown")
-    display_title = session_name or session_id[:8] + "..."
+    display_title = session_name or session_id
     
     add(f"# Session: {display_title}")
     add()
@@ -458,24 +469,24 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
         add()
     
     # Configuration snapshot
-    config_snapshot = data.get("config_snapshot", {})
-    if config_snapshot and verbose:
-        add("## Configuration Snapshot")
-        add()
-        add("```json")
-        add(json.dumps(config_snapshot, indent=2))
-        add("```")
-        add()
-    elif not config_snapshot:
-        add("## Configuration Snapshot")
-        add()
-        add("*Not captured in this session*")
-        add()
+    # config_snapshot = data.get("config_snapshot", {})
+    # if config_snapshot and verbose:
+    #     add("## Configuration Snapshot")
+    #     add()
+    #     add("```json")
+    #     add(json.dumps(config_snapshot, indent=2))
+    #     add("```")
+    #     add()
+    # elif not config_snapshot:
+    #     add("## Configuration Snapshot")
+    #     add()
+    #     add("*Not captured in this session*")
+    #     add()
     
     # Context analysis for per-message token lookup
     context_analysis = data.get("context_analysis", [])
     message_token_map = {}
-    for turn in context_analysis:
+    for turn in context_analysis.get("turns", []):
         for mt in turn.get("message_tokens", []):
             idx = mt.get("index")
             if idx is not None and idx not in message_token_map:
@@ -529,12 +540,19 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
                         url = item.get("image_url", {}).get("url", "")
                         if url.startswith("data:"): add(f"> *[Image data URI: {len(url)} chars]*")
                         else: add(f"> *[Image: {url}]*")
+                    elif item.get("type") == "input_video":
+                        url = item.get("input_video", {}).get("url", "")
+                        if url.startswith("data:"): add(f"> *[Video data URI: {len(url)} chars]*")
+                        else: add(f"> *[Video: {url}]*")
+                    elif item.get("type") == "input_audio":
+                        data = item.get("input_audio", {}).get("data", "")
+                        add(f"> *[Audio data: {len(data)} chars]*")
                 add()
             else:
                 text = content or ""
                 # Truncate long content in TTY mode
-                if not is_pipe and not verbose and len(text) > 500:
-                    text = text[:497] + "..."
+                if not is_pipe and not verbose and len(text) > 3000:
+                    text = text[:3000].rstrip() + " […]"
                 add(f"### Message {msg_num}: User{token_str}")
                 add()
                 for line in text.splitlines(): add(f"> {line}")
@@ -563,7 +581,7 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
                             for key, val in tc_args.items():
                                 val_str = str(val)
                                 if not is_pipe and len(val_str) > 200:
-                                    val_str = val_str[:197] + "..."
+                                    val_str = val_str[:200].rstrip() + " […]"
                                 add(f"- `{key}`: `{val_str}`")
                         
                         else: add(f"- Arguments: `{tc_args}`")
@@ -572,8 +590,8 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
             else:
                 text = content or ""
                 # Truncate long content in TTY mode
-                if not is_pipe and not verbose and len(text) > 800:
-                    text = text[:797] + "..."
+                if not is_pipe and not verbose and len(text) > 3000:
+                    text = text[:3000].rstrip() + " […]"
 
                 add(f"### Message {msg_num}: Assistant{token_str}")
                 add()
@@ -583,7 +601,8 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
                     add(reasoning_content.lstrip().rstrip())
                     add("```")
                     add()
-                add(text)
+                if type(text) == str: add(text)
+                else: add("Non-text data")
                 add()
         
         elif role == "tool":
@@ -592,7 +611,7 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
             text = content or ""
             # Truncate long content in TTY mode
             if not is_pipe and not verbose and len(text) > 600:
-                text = text[:597] + "..."
+                text = text[:600].rstrip() + " […]"
 
             add(f"### Message {msg_num}: Tool Result{token_str}")
             add()
@@ -601,7 +620,8 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
             add()
             # add("/// details | Tool Output")
             add("````")
-            add(text)
+            if type(text) == str: add(text)
+            else: add("Non-text data")
             add("````")
             # add("///")
             add()
@@ -618,7 +638,6 @@ def inspect_session(config: Config, session_ref: str, output_mode: str = "tty", 
     print(output)
     
     return 0
-
 
 def read_stdin(config: Config) -> Optional[tuple[str, bool]]:
     """
@@ -676,7 +695,7 @@ def read_stdin(config: Config) -> Optional[tuple[str, bool]]:
         result += "Hex dump of first " + str(len(display_data)) + " bytes:\n"
         result += '\n'.join(hex_lines)
         
-        if truncated: result += f"\n\n... [{len(data) - max_bytes} more bytes]"
+        if truncated: result += f"\n\n[{len(data) - max_bytes} more bytes]"
         return (result, True)
 
     else:
@@ -694,13 +713,69 @@ def read_stdin(config: Config) -> Optional[tuple[str, bool]]:
                 truncated_text = truncated_text[:last_newline]
             
             remaining = len(data) - len(truncated_text.encode('utf-8'))
-            text = truncated_text + f"\n\n[... {remaining} more bytes truncated]"
+            text = truncated_text + f"\n\n[{remaining} more bytes truncated]"
         
         return (text, False)
 
 def data_path(filename: str) -> Path:
     pkg = __package__ if __package__ else 'lc'
     return importlib_resources.files(pkg).joinpath('data', filename)
+
+def standalone_formatter(base_dir: Optional[Path] = None):
+    from .rendering.markdown import MarkdownFormatter
+    formatter = MarkdownFormatter()
+    if sys.stdout.isatty():
+        try:
+            from .rendering import kgp
+            from .rendering.images import ImageEmitter
+            if kgp.probe():
+                formatter.image_emitter = ImageEmitter(working_dir=base_dir if base_dir else Path.cwd())
+        except Exception: pass
+    return formatter
+
+def speak(config: Config, source: str, model_override: Optional[str] = None) -> int:
+    try:
+        if source == "-":
+            if sys.stdin.isatty():
+                print("Error: No input provided for speech synthesis", file=sys.stderr)
+                return 1
+            text = sys.stdin.read()
+        else:
+            path = Path(source).expanduser().resolve()
+            if not path.exists():
+                print(f"Error: File not found: {source}", file=sys.stderr)
+                return 1
+            
+            try: text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                print(f"Error: File does not appear to be valid text: {source}", file=sys.stderr)
+                return 1
+        
+        text = text.strip()
+        if not text:
+            if sys.stdout.isatty(): print("No text to speak.", file=sys.stderr)
+            return 1
+        
+        session = Session.create(config=config, model_override=model_override)
+        session.control_plane = TTYRenderer(session=session, render_markdown=False)
+        if not session.control_plane.speech_enabled: session.control_plane.enable_speech()
+        
+        if not session.control_plane.speech_enabled:
+            print("Error: Speech synthesis is not available. Check speech_url and speech_model configuration.", file=sys.stderr)
+            return 1
+        
+        try:
+            success = session.control_plane.speak_text(text)
+            return 0 if success else 1
+        finally: session.control_plane.cleanup()
+        
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
+
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
 
 def main() -> int:
     parser      = create_argument_parser()
@@ -713,19 +788,66 @@ def main() -> int:
             args.guide = True
             args.examples = True
 
+        if args.readme or args.guide or args.changelog:
+            def passthrough(text): return text
+            md_formatter = standalone_formatter()
+            fmt = md_formatter.format_block if sys.stdout.isatty() else passthrough
+
         if args.readme:
-            with open(data_path("README.md"), "rb") as fh: print(fh.read().decode("utf-8"))
+            with open(data_path("README.md"), "rb") as fh: print(fmt(fh.read().decode("utf-8")).rstrip().lstrip())
         if args.guide:
-            with open(data_path("GUIDE.md"), "rb") as fh: print(fh.read().decode("utf-8"))
+            with open(data_path("GUIDE.md"), "rb") as fh: print(fmt(fh.read().decode("utf-8")).rstrip().lstrip())
+        if args.changelog:
+            with open(data_path("CHRONICLES.md"), "rb") as fh: print(fmt(fh.read().decode("utf-8")).rstrip().lstrip())
         
         if args.examples:
             examples_path = data_path("examples")
             print(f"Example code for skills and toolkits can be found at:\n{examples_path}")
 
-        if args.readme or args.guide or args.examples: return 0
+        if args.readme or args.guide or args.examples or args.changelog: return 0
 
     except Exception as e:
         print("Error while loading documentation")
+        RNS.trace_exception(e)
+        return 255
+
+    try:
+        if args.render:
+            if args.render == "-":
+                if sys.stdin.isatty():
+                    print("Error: No input provided for markdown rendering", file=sys.stderr)
+                    return 1
+                text = sys.stdin.read()
+            else:
+                path = Path(args.render).expanduser().resolve()
+                if not path.exists():
+                    print(f"Error: File not found: {args.render}", file=sys.stderr)
+                    return 1
+                
+                try: text = path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    if path.suffix.lower() in [".jpg", ".png", ".webp", ".gif", ".tiff", ".tif"]: text = f"![image]({path})"
+                    else:
+                        print(f"Error: File does not appear to be valid text: {args.render}", file=sys.stderr)
+                        return 1
+            
+            text = text.strip()
+            if not text:
+                if sys.stdout.isatty(): print("No text to render.", file=sys.stderr)
+                return 1
+
+            # Local image refs resolve against the document's directory,
+            # not the invocation directory; stdin has no base and falls
+            # back to the working directory
+            base_dir = path.parent if args.render != "-" else None
+            rendered = standalone_formatter(base_dir).format_block(text)
+            if not text.startswith("![image]("): rendered = rendered.rstrip().lstrip()
+            else:                                rendered = f"\n{rendered}"
+            print(rendered)
+            return 0
+
+    except Exception as e:
+        print(f"Error while rendering markdown file: {e}")
         RNS.trace_exception(e)
         return 255
     
@@ -733,24 +855,16 @@ def main() -> int:
         config = Config.load(config_path)
         
         # Handle session listing
-        if args.list_sessions: return list_sessions(config)
+        if args.sessions: return list_sessions(config)
         
         # Handle session inspection
-        if args.inspect_session:
+        if args.inspect:
             # Handle follow mode (streaming)
-            if args.follow:
-                return follow_session(config, args.inspect_session, verbose=args.verbose)
-            
-            # Detect TTY state for output formatting
-            stdout_is_tty = sys.stdout.isatty()
-            output_mode = "tty" if stdout_is_tty else "pipe"
-            return inspect_session(config, args.inspect_session, output_mode=output_mode, verbose=args.verbose)
-        
-        # Detect TTY states for input prompting and output formatting
-        stdin_is_tty = sys.stdin.isatty()
-        stdout_is_tty = sys.stdout.isatty()
-        can_prompt = stdin_is_tty and stdout_is_tty
-        output_mode = "tty" if stdout_is_tty else "pipe"
+            if args.follow: return follow_session(config, args.inspect, verbose=args.verbose)
+            else:           return inspect_session(config, args.inspect, verbose=args.verbose)
+
+        # Handle speak mode
+        if args.speak: return speak(config, args.speak, model_override=args.model)
 
         stream_output = config.display.get("stream_output", True)
         
@@ -775,31 +889,34 @@ def main() -> int:
             return 1
         
         session = Session.create_or_resume(config=config, resume=args.resume or bool(args.session_id), session_id=args.session_id,
-                                           session_name=args.name, rebuild_system_prompt=args.rebuild, disable_markdown=args.no_markdown,
-                                           model_override=args.model)
+                                           session_name=args.name, rebuild_system_prompt=args.rebuild, model_override=args.model)
+        
+        session.control_plane = TTYRenderer(session=session, render_markdown=not args.no_markdown)
+        session.control_plane.probe_display()
 
         if command:
-            result = session.execute(command, gate_level=args.gate, can_prompt=can_prompt, output_mode=output_mode, stdin_context=stdin_context)
+            result = session.execute(command, gate_level=args.gate, stdin_context=stdin_context)
             
             if result.error:
                 print(f"Error: {result.error}", file=sys.stderr)
                 return 1
             
             if not args.interactive:
-                if config.display["stream_output"] == True and output_mode == "tty": print("")
+                if config.display["stream_output"] == True and sys.stdout.isatty(): print("")
                 return 0
         
         # Interactive mode
-        if output_mode == "tty" and (args.interactive or args.resume or not command):
+        if sys.stdout.isatty() and (args.interactive or args.resume or not command):
             if command and stream_output: print("\n")
             if command and not stream_output: print("")
-            return session.run_interactive(gate_level=args.gate, can_prompt=can_prompt, output_mode=output_mode)
+            return session.run_interactive(gate_level=args.gate)
         
         return 0
         
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
         return 130
+
     except Exception as e:
         if args.verbose:
             import traceback

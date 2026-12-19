@@ -11,9 +11,10 @@ from functools import wraps
 
 class Context:
     
-    def __init__(self, session=None, config=None):
+    def __init__(self, session=None, config=None, model=None):
         self.session = session
         self.config = config
+        self.model = model
     
     # TODO: Implement cross-toolkit calls
     def call_tool(self, toolkit: str, tool: str, arguments: Dict[str, Any]) -> str:

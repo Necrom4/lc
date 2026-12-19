@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import RNS
 import os
 import sys
+import time
+import select
 import termios
 import tty
 import shutil
+import tempfile
+import subprocess
 from enum import Enum, auto
 from pathlib import Path
-from typing import Optional, Callable
+from typing import Optional, Callable, Any, Dict
+
+from lc.rendering.util import terminal_size
 
 
 class KeyType(Enum):
@@ -36,6 +43,8 @@ class KeyType(Enum):
     YANK            = auto()  # Ctrl+Y     - yank from kill ring
     TRANSPOSE       = auto()  # Ctrl+T     - transpose characters
     REFRESH         = auto()  # Ctrl+L     - clear and redraw screen
+    RECORD_TOGGLE   = auto()  # Ctrl+R / Ctrl+Space
+    RECORD_DIRECT   = auto()  # Ctrl+S
     UNKNOWN         = auto()
 
 
@@ -53,8 +62,9 @@ class InlineEditor:
 
     HISTORY_LIMIT = 1000
 
-    def __init__(self, history_file: Optional[Path] = None):
+    def __init__(self, history_file: Optional[Path] = None, transcription_config: Optional[Any] = None, transcribe_callback: Optional[Callable[[str], Dict[str, Any]]] = None, window_margin: int = 2):
         self.history_file = history_file
+        self.window_margin = max(0, int(window_margin))
         self.history: list[str] = []
         self.history_index: int = 0
         self._saved_buffer: Optional[list[str]] = None
@@ -71,12 +81,34 @@ class InlineEditor:
         self._wrapped_view: list[tuple[int, int, str]] = []
 
         self._orig_termios: Optional[list] = None
+        self._init_termios: Optional[list] = None
         self._term_width: int = 80
         self._term_height: int = 24
+
+        self._win_height: int = 1
+        self._view_offset: int = 0
+        self._last_render_row: int = 0
 
         # Kill ring for cut/copy operations
         self._kill_ring: list[str] = []
         self._kill_index: int = -1
+
+        # STT state
+        self._stt_available = False
+        self._transcribe_callback = transcribe_callback
+        self._listening = False
+        self._transcribing = False
+        self._listen_start_time = 0.0
+        self._stt_recorder = None
+        self._stt_tempdir = None
+        self._stt_audio_path = None
+        self.captured_audio = None
+
+        if transcription_config and transcribe_callback:
+            try:
+                from LXST.Primitives.Recorders import FileRecorder
+                self._stt_available = True
+            except Exception: pass
 
         if self.history_file: self._load_history()
 
@@ -93,33 +125,82 @@ class InlineEditor:
         self._visual_col = self._prompt_width
         self.history_index = len(self.history)
         self._saved_buffer = None
+        self._view_offset = 0
 
         self._enable_raw_mode()
         try:
             self._render()
             while True:
-                key = self._read_key()
+                if self._listening:
+                    key = self._read_key_listening(0.5)
+                    if key is None:
+                        self._render()
+                        continue
+                else: key = self._read_key()
+
+                if key.type == KeyType.RECORD_TOGGLE:
+                    if not self._listening:
+                        if self._stt_available: self._start_listening()
+                    else:
+                        self._stop_listening()
+                        result = self._do_transcription()
+                        if result.get("success"):
+                            text = result.get("text", "")
+                            for char in text: self._insert_char(char)
+                        else: self._show_stt_error(result.get("error", "Transcription failed"))
+                    self._render()
+                    continue
+
+                if key.type == KeyType.RECORD_DIRECT:
+                    if not self._listening:
+                        if self._stt_available: self._start_listening()
+                    else:
+                        self._stop_listening()
+                        self._capture_direct_audio()
+                        self._render()
+                        if self.captured_audio: return ""
+                    self._render()
+                    continue
 
                 if key.type == KeyType.SUBMIT:
                     result = "\n".join(self.buffer)
                     self._add_to_history(result)
-                    # Move cursor to end of displayed input before returning control
-                    # First ensure wrapped view is current
+                    self._update_terminal_size()
                     self._wrapped_view = self._compute_wrapped_view()
                     last_row = len(self.buffer) - 1
                     last_col = len(self.buffer[last_row])
                     end_vis_row, end_vis_col = self._logical_to_visual(last_row, last_col)
-                    # Calculate movement from current cursor position to end
-                    current_vis_row = getattr(self, '_last_render_row', 0)
-                    row_delta = end_vis_row - current_vis_row
-                    if row_delta > 0:   sys.stdout.write(f"\x1b[{row_delta}B")  # Move down
-                    elif row_delta < 0: sys.stdout.write(f"\x1b[{-row_delta}A") # Move up
-                    sys.stdout.write(f"\r\x1b[{end_vis_col}C")
-                    sys.stdout.write("\n")
+
+                    if len(self._wrapped_view) > self._win_height or self._view_offset > 0:
+                        # The full input is not currently visible on screen.
+                        # Clear the provisional window and persist the complete
+                        # editor content into the terminal's own scrollback
+                        # history, letting it flow past the bottom of the
+                        # terminal as a final render.
+                        win_row = getattr(self, '_last_render_row', 0)
+                        if win_row > 0: sys.stdout.write(f"\x1b[{win_row}A")
+                        sys.stdout.write("\r")
+                        sys.stdout.write("\x1b[J")
+                        self._persist_full_view()
+
+                    else:
+                        # The full input is already rendered on screen; move
+                        # the cursor to the end of the displayed input before
+                        # returning control.
+                        current_vis_row = getattr(self, '_last_render_row', 0)
+                        row_delta = end_vis_row - current_vis_row
+                        if row_delta > 0:   sys.stdout.write(f"\x1b[{row_delta}B")  # Move down
+                        elif row_delta < 0: sys.stdout.write(f"\x1b[{-row_delta}A") # Move up
+                        sys.stdout.write(f"\r\x1b[{end_vis_col}C")
+                        sys.stdout.write("\n")
+
                     sys.stdout.flush()
                     return result
 
                 elif key.type == KeyType.INTERRUPT:
+                    if self._listening:
+                        self._stop_listening()
+                        self._cleanup_stt()
                     sys.stdout.write("\n")
                     sys.stdout.flush()
                     return ""
@@ -134,9 +215,11 @@ class InlineEditor:
     def _enable_raw_mode(self):
         fd = sys.stdin.fileno()
         self._orig_termios = termios.tcgetattr(fd)
+        if not self._init_termios: self._init_termios = self._orig_termios
         tty.setraw(fd, termios.TCSANOW)
 
     def _disable_raw_mode(self):
+        if not self._orig_termios: self._orig_termios = self._init_termios
         if self._orig_termios:
             fd = sys.stdin.fileno()
             termios.tcsetattr(fd, termios.TCSADRAIN, self._orig_termios)
@@ -144,12 +227,35 @@ class InlineEditor:
 
     def _update_terminal_size(self):
         try:
-            size = shutil.get_terminal_size()
-            self._term_width = size.columns
-            self._term_height = size.lines
+            # Same resolution policy as the markdown renderer: ioctl first,
+            # so a stale COLUMNS environment cannot make the editor wrap at
+            # a width smaller than the actual window
+            columns, lines = terminal_size()
+            self._term_width = columns
+            self._term_height = lines
         
         # Keep defaults as fallback
         except Exception: pass
+
+        self._update_window_height()
+
+    def _update_window_height(self) -> None:
+        self._win_height = max(1, self._term_height - self.window_margin)
+
+    def _update_view_offset(self, vis_row: int) -> None:
+        total = len(self._wrapped_view)
+        win = self._win_height
+
+        if total <= win:
+            self._view_offset = 0
+            return
+
+        if vis_row < self._view_offset:          self._view_offset = vis_row
+        elif vis_row >= self._view_offset + win: self._view_offset = vis_row - win + 1
+
+        max_offset = total - win
+        if self._view_offset > max_offset: self._view_offset = max_offset
+        if self._view_offset < 0:          self._view_offset = 0
 
     def _wrap_line_at_words(self, line: str, avail_width: int) -> list[tuple[int, str]]:
         # Word-wrap a line at available width.
@@ -273,53 +379,96 @@ class InlineEditor:
         if ord(c) == 25: return Key(KeyType.YANK)                          # Ctrl+Y
         if ord(c) == 20: return Key(KeyType.TRANSPOSE)                     # Ctrl+T
         if ord(c) == 12: return Key(KeyType.REFRESH)                       # Ctrl+L
+        if ord(c) == 18: return Key(KeyType.RECORD_TOGGLE)                 # Ctrl+R
+        if ord(c) == 19: return Key(KeyType.RECORD_DIRECT)                 # Ctrl+S
+        if ord(c) == 0:  return Key(KeyType.RECORD_TOGGLE)                 # Ctrl+Space
         return Key.from_char(c) # Regular characters
+
+    def _read_key_listening(self, timeout: float) -> Optional[Key]:
+        ready, _, _ = select.select([sys.stdin], [], [], timeout)
+        if not ready:
+            return None
+        c = sys.stdin.read(1)
+        if not c:
+            return None
+        if ord(c) == 18: return Key(KeyType.RECORD_TOGGLE)  # Ctrl+R
+        if ord(c) == 19: return Key(KeyType.RECORD_DIRECT)  # Ctrl+S
+        if ord(c) == 0:  return Key(KeyType.RECORD_TOGGLE)  # Ctrl+Space
+        if ord(c) == 3:  return Key(KeyType.INTERRUPT)      # Ctrl+C
+        return Key(KeyType.UNKNOWN)
 
     def _read_escape_sequence(self) -> Key:
         c1 = sys.stdin.read(1)
-        
+
         # Alt+Enter (escape followed by \r or \n)
         if c1 in ('\r', '\n'): return Key(KeyType.SUBMIT)
-        
-        if c1 == '[':
+
+        # SS3 sequences (ESC O x): exactly one final byte
+        if c1 == 'O':
             c2 = sys.stdin.read(1)
-            if c2 == 'A': return Key(KeyType.UP)
-            elif c2 == 'B': return Key(KeyType.DOWN)
-            elif c2 == 'C': return Key(KeyType.RIGHT)
-            elif c2 == 'D': return Key(KeyType.LEFT)
-            elif c2 == 'H': return Key(KeyType.HOME)
-            elif c2 == 'F': return Key(KeyType.END)
-
-            # Extended sequence: 1;5X for Ctrl+Arrow keys
-            elif c2 == '1':
-                c3 = sys.stdin.read(1)
-                if c3 == ';':
-                    c4 = sys.stdin.read(1)
-                    if c4 == '5':
-                        c5 = sys.stdin.read(1)
-                        if c5 == 'C': return Key(KeyType.WORD_RIGHT)
-                        elif c5 == 'D': return Key(KeyType.WORD_LEFT)
-                return Key(KeyType.UNKNOWN)
-
-            elif c2 == '3':
-                if sys.stdin.read(1) == '~': return Key(KeyType.DELETE)
-                return Key(KeyType.UNKNOWN)
-
-            elif c2.isdigit():
-                c3 = sys.stdin.read(1)
-                if c3 == '~':
-                    if c2 == '1': return Key(KeyType.HOME)
-                    elif c2 == '4': return Key(KeyType.END)
-                    elif c2 == '3': return Key(KeyType.DELETE)
-                return Key(KeyType.UNKNOWN)
-
-        elif c1 == 'O':
-            c2 = sys.stdin.read(1)
-            if not c2: return Key(KeyType.UNKNOWN)
             if c2 == 'H': return Key(KeyType.HOME)
             elif c2 == 'F': return Key(KeyType.END)
+            return Key(KeyType.UNKNOWN)
+
+        if c1 == '[':
+            # CSI: consume parameter and intermediate bytes up to and
+            # including the final byte (0x40-0x7E), then interpret only the
+            # sequences the editor actually uses. Consuming complete CSI
+            # sequences means query responses that arrive late from the
+            # startup probes (cursor reports, device attributes, cell size
+            # reports) are swallowed whole, instead of their unconsumed
+            # bodies being inserted into the text buffer as characters
+            params = ""
+            while True:
+                c = sys.stdin.read(1)
+                if not c: return Key(KeyType.UNKNOWN)
+                if '\x40' <= c <= '\x7e': return self._interpret_csi(params, c)
+                params += c
+                if len(params) > 32: return Key(KeyType.UNKNOWN)  # runaway guard
+
+        if c1 in (']', '_', 'P', 'X', '^'):
+            # OSC / APC / DCS / PM / SOS string sequences, terminated by
+            # BEL or ST (ESC \). This is where late Kitty graphics replies
+            # land; the whole string is consumed and discarded.
+            self._consume_string_sequence()
+            return Key(KeyType.UNKNOWN)
+
+        # Anything else (Alt+char, lone ESC followed by printables) is a
+        # complete, unrecognised key event: only the two bytes are consumed
+        return Key(KeyType.UNKNOWN)
+
+    def _interpret_csi(self, params: str, final: str) -> Key:
+        if not params:
+            if final == 'A': return Key(KeyType.UP)
+            if final == 'B': return Key(KeyType.DOWN)
+            if final == 'C': return Key(KeyType.RIGHT)
+            if final == 'D': return Key(KeyType.LEFT)
+            if final == 'H': return Key(KeyType.HOME)
+            if final == 'F': return Key(KeyType.END)
+
+        elif final == '~':
+            if params == '1': return Key(KeyType.HOME)
+            if params == '3': return Key(KeyType.DELETE)
+            if params == '4': return Key(KeyType.END)
+
+        elif params == '1;5':
+            if final == 'C': return Key(KeyType.WORD_RIGHT)
+            if final == 'D': return Key(KeyType.WORD_LEFT)
 
         return Key(KeyType.UNKNOWN)
+
+    def _consume_string_sequence(self) -> None:
+        # Read until BEL or ST (ESC \). Bounded, so a malformed sequence
+        # cannot stall the input loop.
+        prev = ""
+        limit = 8192
+        while limit > 0:
+            c = sys.stdin.read(1)
+            if not c: return
+            if c == '\x07': return
+            if prev == '\x1b' and c == '\\': return
+            prev = c
+            limit -= 1
 
     def _dispatch(self, key: Key):
         handlers: dict[KeyType, Callable[[], None]] = { KeyType.CHAR: lambda: self._insert_char(key.char),
@@ -347,52 +496,174 @@ class InlineEditor:
         if handler: handler()
 
     def _render(self):
+        # Handle listening mode UI
+        if self._listening:
+            self._update_terminal_size()
+            elapsed = int(time.time() - self._listen_start_time)
+            mins = elapsed // 60
+            secs = elapsed % 60
+            timer_str = f"{mins:02d}:{secs:02d}"
+
+            last_row = getattr(self, '_last_render_row', 0)
+            if last_row > 0: sys.stdout.write(f"\x1b[{last_row}A")
+            sys.stdout.write("\r")
+            sys.stdout.write("\x1b[K")
+            sys.stdout.write(f"\r⏺ Listening... {timer_str}")
+            sys.stdout.write("\x1b[J")
+            sys.stdout.flush()
+            self._last_render_row = 0
+            return
+
+        # Handle transcribing mode UI
+        if self._transcribing:
+            last_row = getattr(self, '_last_render_row', 0)
+            if last_row > 0: sys.stdout.write(f"\x1b[{last_row}A")
+            sys.stdout.write("\r")
+            sys.stdout.write("\x1b[K")
+            sys.stdout.write("\r⧖ Transcribing...")
+            sys.stdout.write("\x1b[J")
+            sys.stdout.flush()
+            self._last_render_row = 0
+            return
+
         # Update terminal size and compute wrapped view
         self._update_terminal_size()
         self._wrapped_view = self._compute_wrapped_view()
 
-        # Move cursor to first line (where we left it after last render)
+        # Determine the cursor's visual position and scroll the window to keep it visible
+        vis_row, vis_col = self._logical_to_visual(self.cursor_row, self.cursor_col)
+        self._update_view_offset(vis_row)
+
+        # Move cursor to the window's first line (where we left it after the
+        # last render). Movement is relative to the window.
         last_row = getattr(self, '_last_render_row', 0)
         if last_row > 0: sys.stdout.write(f"\x1b[{last_row}A")
 
         # Move to start of line
         sys.stdout.write("\r")
 
-        # Track which logical rows we've seen to identify first segment of each
-        seen_logical_rows = set()
+        # Render only the visible window of the wrapped view. While the
+        # content fits within the available terminal height, the window is
+        # the full view. Once the content would exceed the available height,
+        # the window shows a slice around the cursor.
+        window_top    = self._view_offset
+        window_bottom = min(len(self._wrapped_view), window_top + self._win_height)
 
-        # Draw each visual line from wrapped view
-        for i, (log_row, start_col, text) in enumerate(self._wrapped_view):
-            if i > 0: sys.stdout.write("\r\n")
+        for i in range(window_top, window_bottom):
+            log_row, start_col, text = self._wrapped_view[i]
+            if i > window_top: sys.stdout.write("\r\n")
 
             # Clear to end of line before drawing
             sys.stdout.write("\x1b[K")
 
-            # Only show prompt on the first visual segment of logical line 0
-            is_first_segment_of_line = log_row not in seen_logical_rows
-            seen_logical_rows.add(log_row)
+            # Only show the prompt on the very first visual segment of logical
+            # line 0 (detected by start_col == 0, which also holds when the
+            # window is scrolled into the middle of a wrapped line)
+            if log_row == 0 and start_col == 0: sys.stdout.write(self.prompt)
+            else:                               sys.stdout.write(" " * self._prompt_width)
 
-            if log_row == 0 and is_first_segment_of_line: sys.stdout.write(self.prompt)
-            else:                                         sys.stdout.write(" " * self._prompt_width)
-            
             sys.stdout.write(text)
 
-        # Clear any remaining lines from previous render
+        # Clear any remaining lines from previous renders
         sys.stdout.write("\x1b[J")
 
-        # Calculate visual position of cursor
-        vis_row, vis_col = self._logical_to_visual(self.cursor_row, self.cursor_col)
-
-        # Position cursor: move up from last line to target row
-        lines_up = len(self._wrapped_view) - vis_row - 1
+        # Position the cursor within the window: Move up from the
+        # bottom of the drawn window to the cursor's row.
+        window_cursor_row = vis_row - self._view_offset
+        lines_up = (window_bottom - window_top) - window_cursor_row - 1
         if lines_up > 0: sys.stdout.write(f"\x1b[{lines_up}A")
 
         # Move to correct column
         sys.stdout.write(f"\r\x1b[{vis_col}C")
         sys.stdout.flush()
 
-        # Remember where we left the cursor for next render
-        self._last_render_row = vis_row
+        # Remember where we left the cursor, relative to the window
+        # top, for the next render
+        self._last_render_row = window_cursor_row
+
+    def _persist_full_view(self) -> None:
+        view = self._wrapped_view
+
+        for i, (log_row, start_col, text) in enumerate(view):
+            if i > 0: sys.stdout.write("\r\n")
+
+            # Only show the prompt on the very first visual segment of the
+            # first logical line
+            if log_row == 0 and start_col == 0: sys.stdout.write(self.prompt)
+            else:                               sys.stdout.write(" " * self._prompt_width)
+
+            sys.stdout.write(text)
+
+        sys.stdout.write("\n")
+
+    #######################
+    # STT / Recording     #
+    #######################
+
+    def _start_listening(self):
+        self._stt_tempdir = tempfile.TemporaryDirectory(prefix="lc_stt_")
+        self._stt_audio_path = os.path.join(self._stt_tempdir.name, "recording.opus")
+        try:
+            from LXST.Primitives.Recorders import FileRecorder
+            self._stt_recorder = FileRecorder(self._stt_audio_path)
+            self._stt_recorder.start()
+            self._listening = True
+            self._listen_start_time = time.time()
+        except Exception as e:
+            RNS.log(f"Failed to start audio recorder: {e}", RNS.LOG_ERROR)
+            self._cleanup_stt()
+
+    def _stop_listening(self):
+        if self._stt_recorder:
+            try: self._stt_recorder.stop()
+            except Exception as e: RNS.log(f"Failed to stop audio recorder: {e}", RNS.LOG_ERROR)
+        self._listening = False
+
+    def _do_transcription(self) -> Dict[str, Any]:
+        self._transcribing = True
+        self._render()
+        result = {"success": False, "error": "No transcription backend configured"}
+        try:
+            if self._transcribe_callback and self._stt_audio_path:
+                result = self._transcribe_callback(self._stt_audio_path)
+        finally:
+            self._transcribing = False
+            self._cleanup_stt()
+        return result
+
+    def _cleanup_stt(self):
+        self._stt_recorder = None
+        if self._stt_tempdir:
+            try: self._stt_tempdir.cleanup()
+            except Exception as e: RNS.log(f"Failed to clean up temporary directory for recording: {e}", RNS.LOG_ERROR)
+            self._stt_tempdir = None
+        self._stt_audio_path = None
+
+    def _show_stt_error(self, message: str):
+        sys.stdout.write("\r\x1b[K")
+        sys.stdout.write(f"Error: {message}")
+        sys.stdout.flush()
+        time.sleep(1.0)
+
+    def _capture_direct_audio(self):
+        import base64
+        try:
+            if self._stt_audio_path and os.path.exists(self._stt_audio_path):
+                if not shutil.which("ffmpeg"): raise RuntimeError("ffmpeg not found in PATH")
+
+                mp3_path = self._stt_audio_path.replace(".opus", ".mp3")
+                result = subprocess.run(["ffmpeg", "-y", "-i", self._stt_audio_path, "-ar", "16000", "-ac", "1", "-b:a", "32k", mp3_path],
+                                        capture_output=True, text=True )
+                if result.returncode != 0: raise RuntimeError(f"ffmpeg conversion failed: {result.stderr.strip()}")
+
+                with open(mp3_path, "rb") as f: audio_data = f.read()
+                self.captured_audio = base64.b64encode(audio_data).decode("utf-8")
+        except Exception as e:
+            RNS.log(f"Failed to capture direct audio: {e}", RNS.LOG_ERROR)
+            self._show_stt_error(f"Failed to capture audio: {e}")
+            self.captured_audio = None
+        finally:
+            self._cleanup_stt()
 
     #######################
     # Buffer manipulation #
@@ -635,10 +906,8 @@ class InlineEditor:
 
         # Find word boundary before cursor
         i = self.cursor_col - 1
-        while i >= 0 and not line[i].isalnum():
-            i -= 1
-        while i >= 0 and line[i].isalnum():
-            i -= 1
+        while i >= 0 and not line[i].isalnum(): i -= 1
+        while i >= 0 and     line[i].isalnum(): i -= 1
 
         killed = line[i+1:self.cursor_col]
         self.buffer[self.cursor_row] = line[:i+1] + line[self.cursor_col:]
@@ -772,6 +1041,8 @@ def main():
     print("- Ctrl+Y: yank from kill ring")
     print("- Ctrl+T: transpose characters")
     print("- Ctrl+L: clear and redraw screen")
+    print("- Ctrl+R / Ctrl+Space: toggle speech-to-text recording")
+    print("- Ctrl+S: record and send audio directly to model")
     print("- Ctrl+D: submit and display result")
     print("- Ctrl+C: cancel\n")
     
