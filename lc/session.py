@@ -84,6 +84,9 @@ class SessionManager:
         try: active_link.symlink_to(session_file.name)
         except Exception as e: RNS.log(f"Could not update active session symlink: {e}", RNS.LOG_ERROR)
 
+    @classmethod
+    def delete_session(cls, config: Config, session: Path) -> None:
+        if session: os.remove(session)
 
 class Session:    
     SESSION_VERSION          = 1
