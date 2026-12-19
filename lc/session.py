@@ -86,6 +86,8 @@ class SessionManager:
 
     @classmethod
     def delete_session(cls, config: Config, session: Path) -> None:
+        lockfile = session.with_name(session.name + Session.LOCK_EXT)
+        if lockfile.exists(): raise ValueError(f"Session is locked: {session}")
         if session == cls.get_active_session(config):
             os.unlink(config.path / "sessions" / "active")
         os.remove(session)
