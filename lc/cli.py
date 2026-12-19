@@ -105,8 +105,8 @@ def delete_session(config: Config, session_ref: str) -> int:
 
     session = _resolve_session_file(config, session_ref)
     if not session:
-        print(f"Session '{session_ref}' not found.")
-        return 0
+        print(f"Error: Session not found: {session_ref}", file=sys.stderr)
+        return 1
 
     SessionManager.delete_session(config, session)
 
